@@ -42,6 +42,11 @@ const pickWindow = (data: any, shift: "morning" | "evening"): ShiftWindow => {
   return { restricted: !!(start && end), start, end };
 };
 
+// A VLC's dairy id: "All" lists dashboard branches (branch_id), while the
+// CC/BMC/Route filters list dairy rows from the backend (dairy_id). NaN if none.
+const vlcIdOf = (v: any): number =>
+  Number(v.dairy_id ?? v.branch_id ?? v.vlc_id ?? v.id);
+
 const ShiftTimings = () => {
   const { t } = useTranslation();
   const authState = useAppSelector((state) => state.authData);
@@ -155,7 +160,7 @@ const ShiftTimings = () => {
     if (selectedVlcs.length === availableVlcs.length) {
       setSelectedVlcs([]);
     } else {
-      setSelectedVlcs(availableVlcs.map(v => Number(v.vlc_id ?? v.branch_id ?? v.id)).filter(id => !isNaN(id)));
+      setSelectedVlcs(availableVlcs.map(vlcIdOf).filter(id => !isNaN(id)));
     }
   };
 
@@ -393,8 +398,7 @@ const ShiftTimings = () => {
                       <div className="max-h-60 overflow-y-auto p-2">
                         {availableVlcs.length === 0 && <p className="text-sm text-gray-500 p-2 text-center">{t("no_vlcs_found", "No VLCs found")}</p>}
                         {availableVlcs.map((v, i) => {
-                          const rawId = v.vlc_id ?? v.branch_id ?? v.id;
-                          const vId = Number(rawId);
+                          const vId = vlcIdOf(v);
                           const isValidId = !isNaN(vId);
                           const displayName = v.name ?? v.branchName ?? v.username ?? `Dairy ${i + 1}`;
                           return (
