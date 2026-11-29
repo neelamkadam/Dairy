@@ -378,6 +378,7 @@ const PaymentSummaryReport = () => {
     return farmers.reduce((acc, farmer) => ({
       totalMilk: acc.totalMilk + farmer.milk_total,
       totalQuantity: acc.totalQuantity + farmer.quantity,
+      totalPrevBalance: acc.totalPrevBalance + farmer.previous_balance,
       totalAdvance: acc.totalAdvance + farmer.advance,
       totalFeed: acc.totalFeed + farmer.cattle_feed,
       totalOther1: acc.totalOther1 + farmer.other1,
@@ -391,6 +392,7 @@ const PaymentSummaryReport = () => {
     }), {
       totalMilk: 0,
       totalQuantity: 0,
+      totalPrevBalance: 0,
       totalAdvance: 0,
       totalFeed: 0,
       totalOther1: 0,
@@ -578,7 +580,7 @@ const PaymentSummaryReport = () => {
         'Total', '',
         totals.totalQuantity.toFixed(2),
         totals.totalMilk.toFixed(2),
-        '',
+        totals.totalPrevBalance.toFixed(2),
         totals.totalAdvance.toFixed(2),
         totals.totalFeed.toFixed(2),
         ...(showOther1 ? [totals.totalOther1.toFixed(2)] : []),
@@ -880,7 +882,7 @@ const PaymentSummaryReport = () => {
                           <td className="px-2 py-2 text-xs" colSpan={2}>{t('total', 'Total')}</td>
                           <td className="px-2 py-2 text-right text-xs">{totals.totalQuantity.toFixed(2)}</td>
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalMilk.toFixed(2)}</td>
-                          <td className="px-2 py-2 text-right text-xs"></td>
+                          <td className="px-2 py-2 text-right text-xs">₹{totals.totalPrevBalance.toFixed(2)}</td>
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalAdvance.toFixed(2)}</td>
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalFeed.toFixed(2)}</td>
                           {totals.totalOther1 > 0 && <td className="px-2 py-2 text-right text-xs">₹{totals.totalOther1.toFixed(2)}</td>}
