@@ -43,7 +43,8 @@ import { webUserApi } from "@/services/webUserApi";
 import { toast } from "react-toastify";
 import { cn } from "@/lib/utils";
 import SettingsLockGate from "@/components/SettingsLockGate";
-import { SectionCard, SectionHeader } from "./SettingsSection";
+import { SectionCard, SectionHeader, VariesBadge } from "./SettingsSection";
+import BillHeadsCard from "./BillHeadsCard";
 import SessionsCard from "./SessionsCard";
 
 // ─── Module-level sub-components (must be outside GeneralSettings to keep
@@ -112,17 +113,6 @@ const FIELD_LABELS: Record<string, [string, string]> = {
   cc_search_type: ["search_preference", "Search Preference"],
   cc_analysis_type: ["analysis_mode", "Analysis Mode"],
 };
-
-// Marks a setting whose value differs between the selected VLCs.
-const VariesBadge = ({ show }: { show?: boolean }) =>
-  show ? (
-    <span
-      className="ml-1.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide bg-amber-100 text-amber-700"
-      title="Differs between the selected VLCs — each keeps its own value unless you change this setting"
-    >
-      Varies
-    </span>
-  ) : null;
 
 const FeatureRow = ({
   id, icon: Icon, label, checked, onChange, varies,
@@ -925,6 +915,8 @@ const GeneralSettings = () => {
             </div>
           </SectionCard>
         </div>
+
+        <BillHeadsCard vlcIds={orderedVlcs} />
 
         {/* Bottom padding */}
         <div className="h-4" />

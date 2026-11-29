@@ -28,6 +28,10 @@ export const deductionApi = {
 
   updateFarmerBillWeb: (payload: any) => {
     console.log('📤 [DEDUCTION API] updateFarmerBillWeb - Payload:', payload);
+    // A page that works out Other3 / Awshad / Pashu Vima / Seva Shulak puts
+    // bill_heads_version (BILL_HEADS_VERSION) in its payload itself. Pages that do not
+    // (Dynamic Bill Cycle, Shubham Milk Product) leave it out, so the server refuses their
+    // saves for a VLC that uses the new heads instead of saving them without those heads.
     return api.put("/web/billing/update-farmer-bill", payload).then(response => {
       console.log('📤 [DEDUCTION API] updateFarmerBillWeb - Response:', response.data);
       return response;

@@ -31,6 +31,7 @@ export const ROUTES = {
     ADD_FARMER:`/dashboard/add-farmer`,
     ADD_RATECHART:`/dashboard/add-rate-chart`,
     BONUS:`/dashboard/bonus`,
+    SEVA_SHULAK:`/dashboard/seva-shulak`,
     OTHER_EXPENSE:`/dashboard/other-expense`,
     DAIRY_EQUIPMENT:`/dashboard/dairy-equipment`,
     CREATE_ROUTE:`/dashboard/create-route`,

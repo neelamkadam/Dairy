@@ -24,6 +24,18 @@ import { userApi } from "@/services/userApi";
 import { cattleFeedApi, CattleFeedStock } from "@/services/cattleFeedApi";
 import { deductionApi } from "@/services/deductionApi";
 import { VLCDropdown } from "@/components/ui/vlc-dropdown";
+import { billHeadsApi } from "@/services/billHeadsApi";
+import {
+  NEW_DEBT_HEADS,
+  canonicalDebtHead,
+  headLabel,
+  parseBillHeadConfig,
+  type BillHeadConfig,
+  type NewDebtHead,
+} from "@/utils/billHeads";
+
+// The Payment Type value of each new head: its canonical name, which is also how the server stores it.
+const isNewHeadType = (value: string): value is NewDebtHead => (NEW_DEBT_HEADS as string[]).includes(value);
 
 const toPaymentLogType = (paymentType: string) => {
   const normalized = paymentType.toLowerCase().replace(/\s+/g, "");
@@ -70,8 +82,33 @@ const PaymentAndReceipt: React.FC = () => {
     cattleFeed: number;
     other1: number;
     other2: number;
+    other3?: number;
+    awshad?: number;
+    pashu_vima?: number;
     total: number;
   } | null>(null);
+
+  // The VLC's bill heads: which of Other3 / Awshad / Pashu Vima can be given, and their names
+  const [billHeads, setBillHeads] = useState<BillHeadConfig>(parseBillHeadConfig(null));
+  useEffect(() => {
+    if (!formData.vlcName) return;
+    let active = true;
+    billHeadsApi.get(formData.vlcName).then((config) => {
+      if (active) setBillHeads(config);
+    });
+    return () => {
+      active = false;
+    };
+  }, [formData.vlcName]);
+  const enabledNewHeads = NEW_DEBT_HEADS.filter((head) => billHeads.heads[head]?.enabled);
+  // A column for a new head while it is on, or while any listed entry is on it
+  const newHeadsInTable = NEW_DEBT_HEADS.filter(
+    (head) => billHeads.heads[head]?.enabled || paymentData.some((g) => (g[head] || 0) > 0)
+  );
+  const paymentTypeLabel = (raw: string) => {
+    const head = canonicalDebtHead(raw);
+    return head && isNewHeadType(head) ? headLabel(billHeads, head) : raw;
+  };
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedGroupedRecord, setSelectedGroupedRecord] = useState<any>(null);
@@ -137,17 +174,21 @@ const PaymentAndReceipt: React.FC = () => {
             cattleFeed: 0,
             other1: 0,
             other2: 0,
+            other3: 0,
+            awshad: 0,
+            pashu_vima: 0,
             received: 0,
             records: []
           });
         }
         const group = groupedMap.get(key);
         group.records.push(record);
-        
+
         const type = record.payment_type?.toLowerCase();
+        const head = canonicalDebtHead(record.payment_type);
         const amtTaken = parseFloat(record.amount_taken || '0');
         const rcvd = parseFloat(record.received || '0');
-        
+
         if (rcvd > 0) {
           group.received += rcvd;
         } else if (amtTaken > 0) {
@@ -155,6 +196,7 @@ const PaymentAndReceipt: React.FC = () => {
           else if (type === 'cattle feed' || type === 'cattlefeed') group.cattleFeed += amtTaken;
           else if (type === 'other1') group.other1 += amtTaken;
           else if (type === 'other2') group.other2 += amtTaken;
+          else if (head && isNewHeadType(head)) group[head] += amtTaken;
         }
       });
       
@@ -249,9 +291,13 @@ const PaymentAndReceipt: React.FC = () => {
             cattleFeed: parseFloat(farmer.previous_bill.cattlefeed_remaining || 0),
             other1: parseFloat(farmer.previous_bill.other1_remaining || 0),
             other2: parseFloat(farmer.previous_bill.other2_remaining || 0),
+            other3: parseFloat(farmer.previous_bill.other3_remaining || 0),
+            awshad: parseFloat(farmer.previous_bill.awshad_remaining || 0),
+            pashu_vima: parseFloat(farmer.previous_bill.pashu_vima_remaining || 0),
             total: 0
           };
-          farmerBalance.total = farmerBalance.advance + farmerBalance.cattleFeed + farmerBalance.other1 + farmerBalance.other2;
+          farmerBalance.total = farmerBalance.advance + farmerBalance.cattleFeed + farmerBalance.other1 + farmerBalance.other2 +
+            farmerBalance.other3 + farmerBalance.awshad + farmerBalance.pashu_vima;
           break;
         }
       }
@@ -346,7 +392,7 @@ const PaymentAndReceipt: React.FC = () => {
       dairy_id: formData.vlcName,
       farmer_id: normalizeFarmerId(formData.farmerCode),
       farmer_name: formData.farmerName,
-      payment_type: formData.paymentType as "Advance" | "Cattle Feed" | "Other1" | "Other2",
+      payment_type: formData.paymentType as "Advance" | "Cattle Feed" | "Other1" | "Other2" | NewDebtHead,
       amount_taken: parseFloat(formData.amountTaken || "0"),
       received: parseFloat(formData.receivedAmount || "0"),
       emi: formData.emiChecked ? 1 : 0,
@@ -553,6 +599,12 @@ const PaymentAndReceipt: React.FC = () => {
                       <div className="text-lg font-bold text-white">₹{farmerPreviousBalance.other2.toFixed(2)}</div>
                     </div>
                   )}
+                  {NEW_DEBT_HEADS.filter((head) => (farmerPreviousBalance[head] || 0) > 0).map((head) => (
+                    <div key={head} className="space-y-1">
+                      <div className="text-slate-400 text-[10px] uppercase tracking-wider font-semibold">{headLabel(billHeads, head)}</div>
+                      <div className="text-lg font-bold text-white">₹{(farmerPreviousBalance[head] || 0).toFixed(2)}</div>
+                    </div>
+                  ))}
                 </div>
                 
                 <div className="mt-4 pt-3 border-t border-slate-700/50 flex justify-between items-end relative z-10">
@@ -634,6 +686,9 @@ const PaymentAndReceipt: React.FC = () => {
                     <SelectItem value="Cattle Feed" className="rounded-lg cursor-pointer hover:bg-indigo-50">Cattle Feed</SelectItem>
                     <SelectItem value="Other1" className="rounded-lg cursor-pointer hover:bg-indigo-50">Other 1</SelectItem>
                     <SelectItem value="Other2" className="rounded-lg cursor-pointer hover:bg-indigo-50">Other 2</SelectItem>
+                    {enabledNewHeads.map((head) => (
+                      <SelectItem key={head} value={head} className="rounded-lg cursor-pointer hover:bg-indigo-50">{headLabel(billHeads, head)}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -838,6 +893,9 @@ const PaymentAndReceipt: React.FC = () => {
                     <th className="py-3.5 px-4 font-semibold text-right">{t("cattle_feed", "Cattle Feed")}</th>
                     <th className="py-3.5 px-4 font-semibold text-right">{t("other_1", "Other 1")}</th>
                     <th className="py-3.5 px-4 font-semibold text-right">{t("other_2", "Other 2")}</th>
+                    {newHeadsInTable.map((head) => (
+                      <th key={head} className="py-3.5 px-4 font-semibold text-right">{headLabel(billHeads, head)}</th>
+                    ))}
                     <th className="py-3.5 px-4 font-semibold text-right">{t("received", "Received")}</th>
                   </tr>
                 </thead>
@@ -868,6 +926,11 @@ const PaymentAndReceipt: React.FC = () => {
                       <td className="py-3 px-4 text-right font-semibold text-slate-700">
                         {group.other2 > 0 ? group.other2.toFixed(2) : '-'}
                       </td>
+                      {newHeadsInTable.map((head) => (
+                        <td key={head} className="py-3 px-4 text-right font-semibold text-slate-700">
+                          {group[head] > 0 ? group[head].toFixed(2) : '-'}
+                        </td>
+                      ))}
                       <td className="py-3 px-4 text-right font-bold text-emerald-600 bg-emerald-50/20">
                         {group.received > 0 ? group.received.toFixed(2) : '-'}
                       </td>
@@ -875,7 +938,7 @@ const PaymentAndReceipt: React.FC = () => {
                   ))}
                   {paymentData.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center">
+                      <td colSpan={8 + newHeadsInTable.length} className="py-12 text-center">
                         <div className="flex flex-col items-center justify-center text-slate-400">
                           <CircleUserRound className="h-12 w-12 mb-3 opacity-20" />
                           <p className="text-base font-medium">{t("no_transactions_found", "No transactions found")}</p>
@@ -964,7 +1027,7 @@ const PaymentAndReceipt: React.FC = () => {
                     {selectedGroupedRecord.records.length > 0 ? selectedGroupedRecord.records.map((record: any) => (
                       <tr key={`${record._source}-${record.id}`} className="hover:bg-slate-50/50">
                         <td className="py-3 px-4 font-medium text-slate-700 capitalize">
-                          {record.payment_type || t("unknown", "Unknown")}
+                          {record.payment_type ? paymentTypeLabel(record.payment_type) : t("unknown", "Unknown")}
                         </td>
                         <td className="py-3 px-4 text-slate-600">
                           {record.descriptions || record.stock_name || '-'}

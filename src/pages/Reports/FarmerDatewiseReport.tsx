@@ -18,6 +18,7 @@ import { deductionApi } from "@/services/deductionApi";
 import { billCycleOf } from "@/pages/Billing/vlcBill";
 import { cn } from "@/lib/utils";
 import { buildFarmerDatewise, displayDate, type FarmerDatewise, type ShiftFigures } from "@/utils/farmerDatewiseReport";
+import { NEW_DEBT_HEADS, headLabel, parseBillHeadConfig, type BillHeadConfig } from "@/utils/billHeads";
 import { generateFarmerDatewiseExcel } from "@/templates/FarmerDatewiseReportExcelTemplate";
 
 // Farmer Date-wise Report: pick a VLC (optionally through its route) and any
@@ -36,6 +37,8 @@ interface Loaded {
   to: string;
   farmerFilter: string;
   paymentsLoaded: boolean;
+  // The VLC's bill heads (names of Other3 / Awshad / Pashu Vima), from the bill summary
+  billHeads: BillHeadConfig | null;
 }
 
 const FarmerDatewiseReport = () => {
@@ -107,7 +110,9 @@ const FarmerDatewiseReport = () => {
       const billData = paymentsLoaded ? billRes.value.data?.data || [] : [];
 
       const farmers = buildFarmerDatewise(rows, billData, from, to, farmerFilter);
-      setLoaded({ farmers, vlcLabel: vlcLabelOf(vlc), from, to, farmerFilter, paymentsLoaded });
+      const billHeadsRaw = paymentsLoaded ? billRes.value.data?.bill_heads : null;
+      const billHeads = billHeadsRaw ? parseBillHeadConfig(billHeadsRaw) : null;
+      setLoaded({ farmers, vlcLabel: vlcLabelOf(vlc), from, to, farmerFilter, paymentsLoaded, billHeads });
       setIndex(0);
       if (farmers.length === 0) {
         toast.info(
@@ -338,7 +343,7 @@ const MORNING_TINT = "bg-amber-50/40";
 const EVENING_TINT = "bg-indigo-50/40";
 
 const FarmerBlock = ({ farmer, loaded }: { farmer: FarmerDatewise; loaded: Loaded }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const daysPoured = farmer.days.filter((d) => d.all).length;
   const p = farmer.payments;
   const sub = [t("liter", "Ltr"), t("fat", "FAT"), t("snf", "SNF"), t("rate", "Rate"), t("amount", "Amount")];
@@ -350,6 +355,13 @@ const FarmerBlock = ({ farmer, loaded }: { farmer: FarmerDatewise; loaded: Loade
     { label: t("cattle_feed", "Cattle Feed"), value: loaded.paymentsLoaded ? p.cattleFeed : null },
     { label: t("other1", "Other1"), value: loaded.paymentsLoaded ? p.other1 : null },
     { label: t("other2", "Other2"), value: loaded.paymentsLoaded ? p.other2 : null },
+    // Other3 / Awshad / Pashu Vima: switched on, or given to the farmer in the cycle
+    ...NEW_DEBT_HEADS
+      .filter((head) => !!loaded.billHeads?.heads?.[head]?.enabled || p.newHeads[head] > 0)
+      .map((head) => ({
+        label: headLabel(loaded.billHeads, head, i18n.language),
+        value: loaded.paymentsLoaded ? p.newHeads[head] : null,
+      })),
     { label: t("total_deduction", "Total Deduction"), value: loaded.paymentsLoaded ? p.totalDeduction : null },
     { label: t("received", "Received"), value: loaded.paymentsLoaded ? p.received : null },
     { label: t("net_amount", "Net Amount"), value: loaded.paymentsLoaded ? p.net : null, emphasis: true },

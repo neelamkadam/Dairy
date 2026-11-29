@@ -14,6 +14,8 @@ import { userApi } from "@/services/reportsApi";
 import { normalizeFarmerId } from "@/utils/farmerIdUtils";
 import { bankSummaryApi } from "@/services/bankSummaryApi";
 import { bonusApi } from "@/services/bonusApi";
+import { NEW_DEBT_HEADS, bonusEntryForBill, headLabel, parseBillHeadConfig, type BillHeadConfig, type NewDebtHead } from "@/utils/billHeads";
+import { chargesForPrint } from "@/utils/billPrintFigures";
 import { VLCDropdown } from "@/components/ui/vlc-dropdown";
 
 interface FarmerDetail {
@@ -65,7 +67,7 @@ interface PaymentSummaryData {
 }
 
 const PaymentSummaryReport = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { branches } = useAppSelector(state => state.branch);
   const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
   const selectedVlc = branches.find(b => b.branch_id === selectedBranch);
@@ -120,6 +122,10 @@ const PaymentSummaryReport = () => {
   const [farmerNamesMap, setFarmerNamesMap] = useState<Map<string, string>>(new Map());
   const [data, setData] = useState<PaymentSummaryData | null>(null);
   const [bonusData, setBonusData] = useState<Map<string, any>>(new Map());
+  // Every bonus entry of the VLC: a bill uses the farmer's newest one in effect by its last day
+  const [bonusEntries, setBonusEntries] = useState<any[]>([]);
+  // The VLC's bill heads (names of Other3 / Awshad / Pashu Vima, Seva Shulak), from the summary
+  const [billHeads, setBillHeads] = useState<BillHeadConfig | null>(null);
   const authState = useAppSelector((state) => state.authData);
   const userData = authState?.userData;
 
@@ -161,6 +167,7 @@ const PaymentSummaryReport = () => {
       console.log('API Response:', response);
       console.log('Response data:', response.data);
       setData(response.data);
+      setBillHeads(response.data?.bill_heads ? parseBillHeadConfig(response.data.bill_heads) : null);
       
       // Fetch bonus/fixed deductions
       try {
@@ -179,6 +186,7 @@ const PaymentSummaryReport = () => {
           }
         });
         setBonusData(bonusByFarmer);
+        setBonusEntries(bonusResponse.data.data || []);
         console.log('Bonus data loaded:', bonusByFarmer);
         
         // Fetch original farmer names to fix the KrutiDev encoding issue
@@ -199,6 +207,7 @@ const PaymentSummaryReport = () => {
       } catch (bonusError) {
         console.error('Error fetching bonus data:', bonusError);
         setBonusData(new Map()); // Reset on error
+        setBonusEntries([]);
       }
       
       toast.success(t('data_loaded_successfully', 'Data loaded successfully'));
@@ -220,7 +229,7 @@ const PaymentSummaryReport = () => {
   const getAggregatedFarmers = useMemo(() => {
     if (!data?.data) return [];
     
-    console.log('🚀 getAggregatedFarmers calculating, bonusData size:', bonusData.size);
+    console.log('🚀 getAggregatedFarmers calculating, bonus entries:', bonusEntries.length);
     
     const farmerMap = new Map();
     
@@ -250,8 +259,14 @@ const PaymentSummaryReport = () => {
             cattlefeed_from_bills: 0,
             other1_from_bills: 0,
             other2_from_bills: 0,
+            // Other3 / Awshad / Pashu Vima: given in the period, and deducted on the bill
+            newHeads: { other3: 0, awshad: 0, pashu_vima: 0 },
+            newHeadsFromBills: { other3: 0, awshad: 0, pashu_vima: 0 },
+            sevaInfo: null,
+            savedBill: null,
             bonusAmount: 0,
             fixedAmount: 0,
+            sevaAmount: 0,
             bonusRate: 0,
             net_payable: 0,
             remaining_balance: 0,
@@ -274,6 +289,8 @@ const PaymentSummaryReport = () => {
         aggregated.cattle_feed += farmer.deductions.cattle_feed || 0;
         aggregated.other1 += farmer.deductions.other1 || 0;
         aggregated.other2 += farmer.deductions.other2 || 0;
+        for (const head of NEW_DEBT_HEADS) aggregated.newHeads[head] += Number((farmer.deductions as any)[head]) || 0;
+        if (!aggregated.sevaInfo && (farmer as any).seva_shulak_info) aggregated.sevaInfo = (farmer as any).seva_shulak_info;
         
         // Bills and Previous balances are period-totals, so we ONLY count them once
         if (!aggregated._billProcessed && farmer.from_bills) {
@@ -282,19 +299,24 @@ const PaymentSummaryReport = () => {
           aggregated.cattlefeed_from_bills = farmer.from_bills.cattlefeed_total || 0;
           aggregated.other1_from_bills = farmer.from_bills.other1_total || 0;
           aggregated.other2_from_bills = farmer.from_bills.other2_total || 0;
-          
+          const bill: any = farmer.from_bills;
+          for (const head of NEW_DEBT_HEADS) aggregated.newHeadsFromBills[head] = Number(bill[`${head}_total`]) || 0;
+          aggregated.savedBill = bill;
+
           aggregated.total_deduction = parseFloat((
-            (farmer.from_bills.advance_total || 0) + 
-            (farmer.from_bills.cattlefeed_total || 0) + 
-            (farmer.from_bills.other1_total || 0) + 
-            (farmer.from_bills.other2_total || 0)
+            (farmer.from_bills.advance_total || 0) +
+            (farmer.from_bills.cattlefeed_total || 0) +
+            (farmer.from_bills.other1_total || 0) +
+            (farmer.from_bills.other2_total || 0) +
+            NEW_DEBT_HEADS.reduce((sum, head) => sum + (Number(bill[`${head}_total`]) || 0), 0)
           ).toFixed(2));
-          
+
           aggregated.remaining_balance = parseFloat((
-            (farmer.from_bills.advance_remaining || 0) + 
-            (farmer.from_bills.cattlefeed_remaining || 0) + 
-            (farmer.from_bills.other1_remaining || 0) + 
-            (farmer.from_bills.other2_remaining || 0)
+            (farmer.from_bills.advance_remaining || 0) +
+            (farmer.from_bills.cattlefeed_remaining || 0) +
+            (farmer.from_bills.other1_remaining || 0) +
+            (farmer.from_bills.other2_remaining || 0) +
+            NEW_DEBT_HEADS.reduce((sum, head) => sum + (Number(bill[`${head}_remaining`]) || 0), 0)
           ).toFixed(2));
           
           aggregated._billProcessed = true;
@@ -305,8 +327,9 @@ const PaymentSummaryReport = () => {
           aggregated.previous_balance = parseFloat((
             (farmer.previous_bill.advance_remaining || 0) + 
             (farmer.previous_bill.cattlefeed_remaining || 0) + 
-            (farmer.previous_bill.other1_remaining || 0) + 
-            (farmer.previous_bill.other2_remaining || 0)
+            (farmer.previous_bill.other1_remaining || 0) +
+            (farmer.previous_bill.other2_remaining || 0) +
+            NEW_DEBT_HEADS.reduce((sum, head) => sum + (Number((farmer.previous_bill as any)[`${head}_remaining`]) || 0), 0)
           ).toFixed(2));
         }
       });
@@ -315,38 +338,36 @@ const PaymentSummaryReport = () => {
     
     // Apply bonus/fixed deductions to farmers
     const processedData = Array.from(farmerMap.values());
-    const periodEndDate = new Date(dateTo);
     
     console.log('🎯 Processing', processedData.length, 'farmers with bonus data');
     
     processedData.forEach(farmer => {
-      const bonusEntry = bonusData.get(farmer.farmer_id);
-      
+      // The farmer's newest bonus entry in effect by the period's last day (as Generate Bill)
+      const bonusEntry = bonusEntryForBill(bonusEntries, farmer.farmer_id, dateTo);
+            
       if (bonusEntry) {
         console.log(`📦 Farmer ${farmer.farmer_id} has bonus entry:`, bonusEntry);
         
-        // Date validation: only apply if period end date > effective_from
-        const effectiveDate = new Date(bonusEntry.effective_from);
-        
-        console.log(`  📅 Date check: period end ${dateTo} > effective ${bonusEntry.effective_from}?`, periodEndDate > effectiveDate);
-        console.log(`  📦 Bonus entry full:`, { bonus_deduction: bonusEntry.bonus_deduction, fixed_deduction: bonusEntry.fixed_deduction });
-        
-        if (periodEndDate > effectiveDate) {
-          // Use bonus_deduction (which is the rate) not bonus_rate
-          farmer.bonusRate = parseFloat(bonusEntry.bonus_deduction || 0);
-          farmer.bonusAmount = farmer.quantity * farmer.bonusRate;
-          farmer.fixedAmount = parseFloat(bonusEntry.fixed_deduction || 0);
-          
-          console.log(`  ✅ Applied: quantity=${farmer.quantity}, rate=${farmer.bonusRate}, bonus=${farmer.bonusAmount.toFixed(2)}, fixed=${farmer.fixedAmount}`);
-        } else {
-          console.log(`  ❌ Not applied: period end date (${dateTo}) is not after effective date (${bonusEntry.effective_from})`);
-        }
-      } else {
-        console.log(`❌ Farmer ${farmer.farmer_id} has NO bonus entry`);
+        // Use bonus_deduction (which is the rate) not bonus_rate
+        farmer.bonusRate = parseFloat(String(bonusEntry.bonus_deduction || 0));
       }
-      
-      // Calculate net_payable: milk_total - total_deduction - bonus - fixed
-      const totalBonusFixed = farmer.bonusAmount + farmer.fixedAmount;
+
+      // The charges: the saved bill's own when it has them, else bonus (rate x litres),
+      // fixed and Seva Shulak; none without milk
+      const charges = chargesForPrint({
+        savedBill: farmer.savedBill,
+        milkTotal: farmer.milk_total,
+        litres: farmer.quantity,
+        bonusRate: bonusEntry?.bonus_deduction,
+        fixedAmount: bonusEntry?.fixed_deduction,
+        sevaShulak: farmer.sevaInfo?.amount,
+      });
+      farmer.bonusAmount = charges.bonus;
+      farmer.fixedAmount = charges.fixed;
+      farmer.sevaAmount = charges.seva_shulak;
+
+      // Calculate net_payable: milk_total - total_deduction - bonus - fixed - Seva Shulak
+      const totalBonusFixed = charges.total;
       farmer.net_payable = farmer.milk_total - farmer.total_deduction - totalBonusFixed;
       
       if (farmer.bonusAmount > 0 || farmer.fixedAmount > 0) {
@@ -370,7 +391,7 @@ const PaymentSummaryReport = () => {
     
     console.log('✅ Final aggregated farmers:', sorted.length, 'farmers processed');
     return sorted;
-  }, [data, bonusData, dateTo, farmerNamesMap]); // useMemo dependencies
+  }, [data, bonusEntries, dateTo, farmerNamesMap]); // useMemo dependencies
 
   const calculateTotals = useMemo(() => {
     const farmers = getAggregatedFarmers;
@@ -387,6 +408,12 @@ const PaymentSummaryReport = () => {
       totalDeduction: acc.totalDeduction + farmer.total_deduction,
       totalBonus: acc.totalBonus + farmer.bonusAmount,
       totalFixed: acc.totalFixed + farmer.fixedAmount,
+      totalSeva: acc.totalSeva + farmer.sevaAmount,
+      totalNewHeads: {
+        other3: acc.totalNewHeads.other3 + farmer.newHeads.other3,
+        awshad: acc.totalNewHeads.awshad + farmer.newHeads.awshad,
+        pashu_vima: acc.totalNewHeads.pashu_vima + farmer.newHeads.pashu_vima,
+      },
       totalNet: acc.totalNet + Math.max(0, farmer.net_payable),
       totalRemaining: acc.totalRemaining + farmer.remaining_balance
     }), {
@@ -401,10 +428,16 @@ const PaymentSummaryReport = () => {
       totalDeduction: 0,
       totalBonus: 0,
       totalFixed: 0,
+      totalSeva: 0,
+      totalNewHeads: { other3: 0, awshad: 0, pashu_vima: 0 },
       totalNet: 0,
       totalRemaining: 0
     });
   }, [getAggregatedFarmers]); // useMemo dependency
+
+  // Other3 / Awshad / Pashu Vima columns: switched on, or given to a farmer in the period
+  const visibleNewHeads = (totals: { totalNewHeads: Record<NewDebtHead, number> }): NewDebtHead[] =>
+    NEW_DEBT_HEADS.filter((head) => !!billHeads?.heads?.[head]?.enabled || totals.totalNewHeads[head] > 0);
 
   const exportToExcel = async () => {
     if (!data || !selectedBranch) return;
@@ -491,6 +524,7 @@ const PaymentSummaryReport = () => {
     const cattleFeed = farmer.cattlefeed_from_bills || 0;
     const other1 = farmer.other1_from_bills || 0;
     const other2 = farmer.other2_from_bills || 0;
+    const newHeadAmounts = NEW_DEBT_HEADS.map((head) => farmer.newHeadsFromBills?.[head] || 0);
     const total = farmer.total_deduction || 0;
     
     if (total === 0) return '0';
@@ -500,6 +534,7 @@ const PaymentSummaryReport = () => {
     if (cattleFeed > 0) parts.push(cattleFeed.toFixed(2));
     if (other1 > 0) parts.push(other1.toFixed(2));
     if (other2 > 0) parts.push(other2.toFixed(2));
+    newHeadAmounts.forEach((amount) => { if (amount > 0) parts.push(amount.toFixed(2)); });
 
     if (parts.length > 1) {
       return `${parts.join(' + ')} = ${total.toFixed(2)}`;
@@ -522,6 +557,8 @@ const PaymentSummaryReport = () => {
       const branchName = branches.find(b => b.branch_id === selectedBranch)?.name || '';
       const showOther1 = totals.totalOther1 > 0;
       const showOther2 = totals.totalOther2 > 0;
+      const pdfNewHeads = visibleNewHeads(totals);
+      const showSeva = totals.totalSeva > 0;
 
       const doc = new jsPDF('l', 'mm', 'a4');
 
@@ -555,7 +592,10 @@ const PaymentSummaryReport = () => {
         'Code', 'Name', 'Liter', 'Milk (₹)', 'Prev Bal', 'Advance', 'Feed',
         ...(showOther1 ? ['Other1'] : []),
         ...(showOther2 ? ['Other2'] : []),
-        'Received', 'Deduction', 'Bonus', 'Fixed', 'Net Pay', 'Remaining',
+        ...pdfNewHeads.map((head) => headLabel(billHeads, head, 'en')),
+        'Received', 'Deduction', 'Bonus', 'Fixed',
+        ...(showSeva ? [headLabel(billHeads, 'seva_shulak', 'en')] : []),
+        'Net Pay', 'Remaining',
       ]];
 
       const body = farmers.map(f => [
@@ -568,10 +608,12 @@ const PaymentSummaryReport = () => {
         f.cattle_feed.toFixed(2),
         ...(showOther1 ? [f.other1.toFixed(2)] : []),
         ...(showOther2 ? [f.other2.toFixed(2)] : []),
+        ...pdfNewHeads.map((head) => f.newHeads[head].toFixed(2)),
         f.received.toFixed(2),
         formatDeduction(f),
         f.bonusAmount.toFixed(2),
         f.fixedAmount.toFixed(2),
+        ...(showSeva ? [f.sevaAmount.toFixed(2)] : []),
         Math.max(0, f.net_payable).toFixed(2),
         f.remaining_balance.toFixed(2),
       ]);
@@ -585,10 +627,12 @@ const PaymentSummaryReport = () => {
         totals.totalFeed.toFixed(2),
         ...(showOther1 ? [totals.totalOther1.toFixed(2)] : []),
         ...(showOther2 ? [totals.totalOther2.toFixed(2)] : []),
+        ...pdfNewHeads.map((head) => totals.totalNewHeads[head].toFixed(2)),
         totals.totalReceived.toFixed(2),
         totals.totalDeduction.toFixed(2),
         totals.totalBonus.toFixed(2),
         totals.totalFixed.toFixed(2),
+        ...(showSeva ? [totals.totalSeva.toFixed(2)] : []),
         Math.max(0, totals.totalNet).toFixed(2),
         totals.totalRemaining.toFixed(2),
       ]];
@@ -632,7 +676,7 @@ const PaymentSummaryReport = () => {
         alternateRowStyles: { fillColor: [249, 250, 251] },
         didParseCell: (data) => {
           // Highlight Net Pay column in green for body rows
-          const netPayColIdx = showOther1 && showOther2 ? 13 : showOther1 || showOther2 ? 12 : 11;
+          const netPayColIdx = head[0].indexOf('Net Pay');
           if (data.section === 'body' && data.column.index === netPayColIdx) {
             data.cell.styles.textColor = [22, 163, 74];
             data.cell.styles.fontStyle = 'bold';
@@ -818,6 +862,9 @@ const PaymentSummaryReport = () => {
                           <>
                             {totals.totalOther1 > 0 && <th className="px-2 py-2 text-right text-xs">{t('other1', 'Other1')}</th>}
                             {totals.totalOther2 > 0 && <th className="px-2 py-2 text-right text-xs">{t('other2', 'Other2')}</th>}
+                            {visibleNewHeads(totals).map((head) => (
+                              <th key={head} className="px-2 py-2 text-right text-xs">{headLabel(billHeads, head, i18n.language)}</th>
+                            ))}
                           </>
                         );
                       })()}
@@ -825,6 +872,9 @@ const PaymentSummaryReport = () => {
                       <th className="px-2 py-2 text-right text-xs">{t('deduction', 'Deduction')}</th>
                       <th className="px-2 py-2 text-right text-xs">{t('bonus', 'Bonus')}</th>
                       <th className="px-2 py-2 text-right text-xs">{t('fixed', 'Fixed')}</th>
+                      {calculateTotals.totalSeva > 0 && (
+                        <th className="px-2 py-2 text-right text-xs">{headLabel(billHeads, 'seva_shulak', i18n.language)}</th>
+                      )}
                       <th className="px-2 py-2 text-right text-xs">{t('net_pay', 'Net Pay')}</th>
                       <th className="px-2 py-2 text-right text-xs">{t('remaining', 'Remaining')}</th>
                     </tr>
@@ -848,6 +898,9 @@ const PaymentSummaryReport = () => {
                                 <>
                                   {totals.totalOther1 > 0 && <td className="px-2 py-2 text-right text-xs">₹{farmer.other1.toFixed(2)}</td>}
                                   {totals.totalOther2 > 0 && <td className="px-2 py-2 text-right text-xs">₹{farmer.other2.toFixed(2)}</td>}
+                                  {visibleNewHeads(totals).map((head) => (
+                                    <td key={head} className="px-2 py-2 text-right text-xs">₹{farmer.newHeads[head].toFixed(2)}</td>
+                                  ))}
                                 </>
                               );
                             })()}
@@ -855,6 +908,9 @@ const PaymentSummaryReport = () => {
                             <td className="px-2 py-2 text-right text-xs">₹{formatDeduction(farmer)}</td>
                             <td className="px-2 py-2 text-right text-xs text-red-600">₹{farmer.bonusAmount.toFixed(2)}</td>
                             <td className="px-2 py-2 text-right text-xs text-red-600">₹{farmer.fixedAmount.toFixed(2)}</td>
+                            {calculateTotals.totalSeva > 0 && (
+                              <td className="px-2 py-2 text-right text-xs text-red-600">₹{farmer.sevaAmount.toFixed(2)}</td>
+                            )}
                             <td className="px-2 py-2 text-right text-xs font-semibold">₹{Math.max(0, farmer.net_payable).toFixed(2)}</td>
                             <td className="px-2 py-2 text-right text-xs">₹{farmer.remaining_balance.toFixed(2)}</td>
                           </tr>
@@ -866,6 +922,8 @@ const PaymentSummaryReport = () => {
                             let colCount = 13; // Base columns
                             if (totals.totalOther1 > 0) colCount++;
                             if (totals.totalOther2 > 0) colCount++;
+                            colCount += visibleNewHeads(totals).length;
+                            if (totals.totalSeva > 0) colCount++;
                             return colCount;
                           })()} className="px-4 py-8 text-center text-gray-500">
                             {t('no_data_available_select_filters', 'No data available. Select filters and click Show to load data.')}
@@ -887,10 +945,14 @@ const PaymentSummaryReport = () => {
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalFeed.toFixed(2)}</td>
                           {totals.totalOther1 > 0 && <td className="px-2 py-2 text-right text-xs">₹{totals.totalOther1.toFixed(2)}</td>}
                           {totals.totalOther2 > 0 && <td className="px-2 py-2 text-right text-xs">₹{totals.totalOther2.toFixed(2)}</td>}
+                          {visibleNewHeads(totals).map((head) => (
+                            <td key={head} className="px-2 py-2 text-right text-xs">₹{totals.totalNewHeads[head].toFixed(2)}</td>
+                          ))}
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalReceived.toFixed(2)}</td>
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalDeduction.toFixed(2)}</td>
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalBonus.toFixed(2)}</td>
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalFixed.toFixed(2)}</td>
+                          {totals.totalSeva > 0 && <td className="px-2 py-2 text-right text-xs">₹{totals.totalSeva.toFixed(2)}</td>}
                           <td className="px-2 py-2 text-right text-xs">₹{Math.max(0, totals.totalNet).toFixed(2)}</td>
                           <td className="px-2 py-2 text-right text-xs">₹{totals.totalRemaining.toFixed(2)}</td>
                         </tr>

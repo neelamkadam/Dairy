@@ -13,7 +13,8 @@ import { useAppSelector } from "@/redux/store";
 import type { BranchState } from "@/redux/branchSlice";
 import { useRouteFilter } from "@/hooks/useRouteFilter";
 import RouteSelect from "@/components/RouteSelect";
-import { type BillPeriod, billCycleOf, generateVlcBill, isPreviousCycleBilled, loadVlcBill, previousBillCycle } from "./vlcBill";
+import { type BillPeriod, HEAD_FIELDS, billCycleOf, generateVlcBill, isPreviousCycleBilled, loadVlcBill, previousBillCycle } from "./vlcBill";
+import { NEW_DEBT_HEADS, headLabel, type BillHeadConfig } from "@/utils/billHeads";
 
 type Branch = BranchState["branches"][number];
 
@@ -23,8 +24,14 @@ interface VlcBill {
   period: BillPeriod;
   farmers: any[];
   isBillFinalized: boolean;
+  /** The VLC's bill heads: which of Other3 / Awshad / Pashu Vima / Seva Shulak are on, and their names */
+  billHeads?: BillHeadConfig;
   error?: string;
 }
+
+// What the three new heads deduct on a farmer's bill, together
+const newHeadsDeducted = (farmer: any) =>
+  NEW_DEBT_HEADS.reduce((sum, head) => sum + (farmer[HEAD_FIELDS[head].deduction] || 0), 0);
 
 const ymd = (date: Date) => format(date, "yyyy-MM-dd");
 const cycleDaysOf = (vlc?: Branch) => vlc?.days || 10;
@@ -84,20 +91,30 @@ const GenerateBill = () => {
   const allFarmers = loadedBills.flatMap((b) => b.farmers);
 
   const shouldShowTravelCommission = () => allFarmers.some(f => (f.travelCommissionAmount || 0) > 0);
-  const columnCount = shouldShowTravelCommission() ? 13 : 12;
+
+  // A new head gets a column when any chosen VLC has it on, or any farmer has money on it.
+  const leadHeads = loadedBills.find((b) => b.billHeads)?.billHeads;
+  const visibleNewHeads = NEW_DEBT_HEADS.filter((head) =>
+    loadedBills.some((b) => b.billHeads?.heads?.[head]?.enabled) ||
+    allFarmers.some((f) => (f[HEAD_FIELDS[head].deduction] || 0) > 0 || (f[HEAD_FIELDS[head].display] || 0) > 0)
+  );
+  const showSevaColumn =
+    loadedBills.some((b) => b.billHeads?.heads?.seva_shulak?.enabled) || allFarmers.some((f) => (f.sevaShulakAmount || 0) > 0);
+  const columnCount = 12 + (shouldShowTravelCommission() ? 1 : 0) + visibleNewHeads.length + (showSevaColumn ? 1 : 0);
 
   const totalsOf = (farmers: any[]) => farmers.reduce(
     (acc, farmer) => {
       return {
         totalAmount: acc.totalAmount + farmer.milk_total,
-        totalDeduction: acc.totalDeduction + (farmer.advanceDeduction || 0) + (farmer.cattleFeedDeduction || 0) + (farmer.other1Deduction || 0) + (farmer.other2Deduction || 0),
+        totalDeduction: acc.totalDeduction + (farmer.advanceDeduction || 0) + (farmer.cattleFeedDeduction || 0) + (farmer.other1Deduction || 0) + (farmer.other2Deduction || 0) + newHeadsDeducted(farmer),
         totalBonus: acc.totalBonus + (farmer.bonusAmount || 0),
         totalFixed: acc.totalFixed + (farmer.fixedAmount || 0),
+        totalSeva: acc.totalSeva + (farmer.sevaShulakAmount || 0),
         totalRemaining: acc.totalRemaining + (farmer.totalRemaining || 0),
         totalNetPayable: acc.totalNetPayable + (farmer.finalAmount || 0),
       };
     },
-    { totalAmount: 0, totalDeduction: 0, totalBonus: 0, totalFixed: 0, totalRemaining: 0, totalNetPayable: 0 }
+    { totalAmount: 0, totalDeduction: 0, totalBonus: 0, totalFixed: 0, totalSeva: 0, totalRemaining: 0, totalNetPayable: 0 }
   );
   const totals = totalsOf(allFarmers);
 
@@ -142,8 +159,8 @@ const GenerateBill = () => {
         chosenVlcs.map(async (vlc): Promise<VlcBill> => {
           const period = periodOf(vlc);
           try {
-            const { farmers, isBillFinalized } = await loadVlcBill(vlc.branch_id, period.from, period.to);
-            return { vlc, period, farmers, isBillFinalized };
+            const { farmers, isBillFinalized, billHeads } = await loadVlcBill(vlc.branch_id, period.from, period.to);
+            return { vlc, period, farmers, isBillFinalized, billHeads };
           } catch (error: any) {
             const message = error?.response?.data?.message || t("failed_to_fetch_bill_data", "Failed to fetch bill data");
             return { vlc, period, farmers: [], isBillFinalized: false, error: message };
@@ -428,6 +445,11 @@ const GenerateBill = () => {
               <div className="bg-white/80 backdrop-blur-md p-4 rounded-2xl border border-white/50 shadow-sm">
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">{t("total_fixed", "Total Fixed")}</p>
                 <p className="text-lg font-bold text-rose-600">₹{totals.totalFixed.toFixed(2)}</p>
+                {showSevaColumn && (
+                  <p className="text-[11px] font-medium text-rose-500 mt-1">
+                    {headLabel(leadHeads ?? null, "seva_shulak")}: ₹{totals.totalSeva.toFixed(2)}
+                  </p>
+                )}
               </div>
               <div className="bg-white/80 backdrop-blur-md p-4 rounded-2xl border border-white/50 shadow-sm">
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">{t("total_remaining", "Total Remaining")}</p>
@@ -453,11 +475,19 @@ const GenerateBill = () => {
                       <th className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">{t("cattle_feed", "Cattle Feed")}</th>
                       <th className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">{t("other1", "Other1")}</th>
                       <th className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">{t("other2", "Other2")}</th>
+                      {visibleNewHeads.map((head) => (
+                        <th key={head} className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">
+                          {headLabel(leadHeads ?? null, head)}
+                        </th>
+                      ))}
                       {shouldShowTravelCommission() && (
                         <th className="px-4 py-3 text-left text-xs font-semibold text-orange-600 bg-orange-50 uppercase tracking-wider">{t("travel_comm", "Travel Comm")}</th>
                       )}
                       <th className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">{t("bonus", "Bonus")}</th>
                       <th className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">{t("fixed", "Fixed")}</th>
+                      {showSevaColumn && (
+                        <th className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">{headLabel(leadHeads ?? null, "seva_shulak")}</th>
+                      )}
                       <th className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">{t("remaining", "Remaining")}</th>
                       <th className="px-4 py-3 text-left text-xs font-semibold text-slate-700 uppercase tracking-wider">{t("final_amount", "Final Amount")}</th>
                     </tr>
@@ -546,6 +576,19 @@ const GenerateBill = () => {
                             </div>
                           )}
                         </td>
+                        {visibleNewHeads.map((head) => {
+                          const f = HEAD_FIELDS[head];
+                          return (
+                            <td key={head} className="px-4 py-3 text-xs">
+                              <div className="text-rose-600 font-medium">₹{(farmer[f.deduction] || 0).toFixed(2)}</div>
+                              {(farmer[f.display] > 0) && (
+                                <div className="text-[10px] text-yellow-600/80 font-medium">
+                                  {t("bal_rs", "Bal: ₹")}{(farmer[f.display] || 0).toFixed(2)}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        })}
                         {shouldShowTravelCommission() && (
                           <td className="px-4 py-3 text-xs text-orange-600 font-medium bg-orange-50/50">
                             {(farmer.travelCommissionAmount || 0) > 0
@@ -564,6 +607,11 @@ const GenerateBill = () => {
                         <td className="px-4 py-3 text-xs text-rose-600 font-medium">
                           ₹{(farmer.fixedAmount || 0).toFixed(2)}
                         </td>
+                        {showSevaColumn && (
+                          <td className="px-4 py-3 text-xs text-rose-600 font-medium">
+                            ₹{(farmer.sevaShulakAmount || 0).toFixed(2)}
+                          </td>
+                        )}
                         <td className="px-4 py-3 text-xs text-yellow-600 font-medium">
                           ₹{(farmer.totalRemaining || 0).toFixed(2)}
                         </td>

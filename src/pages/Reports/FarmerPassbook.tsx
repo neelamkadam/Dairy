@@ -11,6 +11,8 @@ import autoTable from 'jspdf-autotable';
 import { api } from '@/services/config';
 import { useAppSelector } from '@/redux/store';
 import { toast } from 'react-toastify';
+import { billHeadsApi } from '@/services/billHeadsApi';
+import { NEW_DEBT_HEADS, headLabel, type BillHeadConfig, type NewDebtHead } from '@/utils/billHeads';
 
 interface PassbookRow {
   period: string;
@@ -27,7 +29,7 @@ interface PassbookRow {
 }
 
 const FarmerPassbook = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const branches = useAppSelector((state) => state.branch.branches);
   const [selectedVLC, setSelectedVLC] = useState<string>('');
   const [fromDate, setFromDate] = useState<string>('');
@@ -37,6 +39,15 @@ const FarmerPassbook = () => {
   const [loading, setLoading] = useState(false);
   const [currentPage, setCurrentPage] = useState(0);
   const FARMERS_PER_PAGE = 3;
+  // The VLC's bill heads: names of Other3 / Awshad / Pashu Vima
+  const [billHeads, setBillHeads] = useState<BillHeadConfig | null>(null);
+  // Other3 / Awshad / Pashu Vima columns: switched on, or given to a farmer in the period
+  const newHeads: NewDebtHead[] = NEW_DEBT_HEADS.filter((head) =>
+    !!billHeads?.heads?.[head]?.enabled ||
+    farmersData.some((f) => Number(f?.financials?.deductions?.[head] || 0) > 0)
+  );
+  const newHeadLabel = (head: NewDebtHead) => headLabel(billHeads, head, i18n.language);
+  const newHeadAmount = (farmer: any, head: NewDebtHead) => Number(farmer?.financials?.deductions?.[head] || 0);
 
   useEffect(() => {
     const today = new Date();
@@ -84,7 +95,11 @@ const FarmerPassbook = () => {
       const fullUrl = `${api.defaults.baseURL}${apiUrl}?${queryString}`;
       console.log('Full API URL:', fullUrl);
 
-      const response = await api.get(apiUrl, { params });
+      const [response, headConfig] = await Promise.all([
+        api.get(apiUrl, { params }),
+        billHeadsApi.get(selectedVLC),
+      ]);
+      setBillHeads(headConfig);
 
       const farmers = response.data.farmers || [];
       setFarmersData(farmers);
@@ -132,6 +147,7 @@ const FarmerPassbook = () => {
         row.cattle_feed.toFixed(2),
         row.other1.toFixed(2),
         row.other2.toFixed(2),
+        ...newHeads.map((head) => newHeadAmount(farmer, head).toFixed(2)),
         row.received.toFixed(2),
         row.total_deduction.toFixed(2),
         row.net_payable.toFixed(2),
@@ -140,7 +156,7 @@ const FarmerPassbook = () => {
 
       autoTable(doc, {
         startY: 32,
-        head: [['Period', 'Milk Total', 'Previous Balance', 'Advance', 'Cattle Feed', 'Other1', 'Other2', 'Received', 'Total Deduction', 'Net Payable', 'Total Remaining']],
+        head: [['Period', 'Milk Total', 'Previous Balance', 'Advance', 'Cattle Feed', 'Other1', 'Other2', ...newHeads.map((head) => headLabel(billHeads, head, 'en')), 'Received', 'Total Deduction', 'Net Payable', 'Total Remaining']],
         body: tableData,
         theme: 'grid',
         styles: { fontSize: 8 },
@@ -150,7 +166,7 @@ const FarmerPassbook = () => {
       const finalY = (doc as any).lastAutoTable.finalY + 5;
       autoTable(doc, {
         startY: finalY,
-        body: [['', '', '', '', '', '', '', '', '', 'Remaining Balance', row.total_remaining.toFixed(2)]],
+        body: [['', '', '', '', '', '', '', '', '', ...newHeads.map(() => ''), 'Remaining Balance', row.total_remaining.toFixed(2)]],
         theme: 'grid',
         styles: { fontSize: 8, fontStyle: 'bold' }
       });
@@ -277,6 +293,9 @@ const FarmerPassbook = () => {
                             <th className="border border-gray-300 p-2 text-right">{t('cattle_feed', 'Cattle Feed')}</th>
                             <th className="border border-gray-300 p-2 text-right">{t('other1', 'Other1')}</th>
                             <th className="border border-gray-300 p-2 text-right">{t('other2', 'Other2')}</th>
+                            {newHeads.map((head) => (
+                              <th key={head} className="border border-gray-300 p-2 text-right">{newHeadLabel(head)}</th>
+                            ))}
                             <th className="border border-gray-300 p-2 text-right">{t('received', 'Received')}</th>
                             <th className="border border-gray-300 p-2 text-right">{t('total_deduction', 'Total Deduction')}</th>
                             <th className="border border-gray-300 p-2 text-right">{t('net_payable', 'Net Payable')}</th>
@@ -292,13 +311,16 @@ const FarmerPassbook = () => {
                             <td className="border border-gray-300 p-2 text-right">{row.cattle_feed.toFixed(2)}</td>
                             <td className="border border-gray-300 p-2 text-right">{row.other1.toFixed(2)}</td>
                             <td className="border border-gray-300 p-2 text-right">{row.other2.toFixed(2)}</td>
+                            {newHeads.map((head) => (
+                              <td key={head} className="border border-gray-300 p-2 text-right">{newHeadAmount(farmer, head).toFixed(2)}</td>
+                            ))}
                             <td className="border border-gray-300 p-2 text-right">{row.received.toFixed(2)}</td>
                             <td className="border border-gray-300 p-2 text-right">{row.total_deduction.toFixed(2)}</td>
                             <td className="border border-gray-300 p-2 text-right">{row.net_payable.toFixed(2)}</td>
                             <td className="border border-gray-300 p-2 text-right">{row.total_remaining.toFixed(2)}</td>
                           </tr>
                           <tr className="bg-blue-50 font-bold">
-                            <td colSpan={9} className="border border-gray-300 p-2"></td>
+                            <td colSpan={9 + newHeads.length} className="border border-gray-300 p-2"></td>
                             <td className="border border-gray-300 p-2 text-right">{t('remaining_balance', 'Remaining Balance')}</td>
                             <td className="border border-gray-300 p-2 text-right">{row.total_remaining.toFixed(2)}</td>
                           </tr>

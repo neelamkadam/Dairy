@@ -41,6 +41,7 @@ import Dashboard from "@/pages/Dashboard/Dashboard";
 import { AddFarmer } from "@/pages/Master/AddFarmer";
 import AddRateChart from "@/pages/Master/AddRateChart";
 import Bonus from "@/pages/Master/Bonus";
+import SevaShulak from "@/pages/Master/SevaShulak";
 import OtherExpense from "@/pages/Master/OtherExpense";
 import DairyEquipment from "@/pages/Master/DairyEquipment";
 import CreateRoute from "@/pages/Master/CreateRoute";
@@ -208,6 +209,10 @@ export const AppRoutes = createBrowserRouter([
       {
         path: "bonus",
         element: <Bonus />,
+      },
+      {
+        path: "seva-shulak",
+        element: <SevaShulak />,
       },
       {
         path: "other-expense",

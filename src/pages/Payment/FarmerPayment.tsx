@@ -29,6 +29,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { billHeadsApi } from "@/services/billHeadsApi";
+import { NEW_DEBT_HEADS, headLabel, parseBillHeadConfig, type BillHeadConfig, type NewDebtHead } from "@/utils/billHeads";
 
 const FarmerPayment: React.FC = () => {
   const navigate = useNavigate();
@@ -44,7 +46,22 @@ const FarmerPayment: React.FC = () => {
   const [farmerName, setFarmerName] = useState("");
   const [farmerPreviousBalance, setFarmerPreviousBalance] = useState<any>(null);
   
-  const [paymentType, setPaymentType] = useState<"Advance" | "Cattle Feed" | "Other1" | "Other2" | "">("");
+  // The three new heads use their canonical name, which is also how the server stores them
+  const [paymentType, setPaymentType] = useState<"Advance" | "Cattle Feed" | "Other1" | "Other2" | NewDebtHead | "">("");
+
+  // The VLC's bill heads: which of Other3 / Awshad / Pashu Vima can be given, and their names
+  const [billHeads, setBillHeads] = useState<BillHeadConfig>(parseBillHeadConfig(null));
+  useEffect(() => {
+    if (!vlcId) return;
+    let active = true;
+    billHeadsApi.get(vlcId).then((config) => {
+      if (active) setBillHeads(config);
+    });
+    return () => {
+      active = false;
+    };
+  }, [vlcId]);
+  const enabledNewHeads = NEW_DEBT_HEADS.filter((head) => billHeads.heads[head]?.enabled);
   const [stockSource, setStockSource] = useState<"vlc" | "group">("group");
   
   const [vlcStocks, setVlcStocks] = useState<CattleFeedStock[]>([]);
@@ -126,7 +143,7 @@ const FarmerPayment: React.FC = () => {
         const prev = calculatePreviousPeriodDates(fromDate);
         const { data } = await deductionApi.getAllFarmersBalance(parseInt(vlcId), format(prev.from, "yyyy-MM-dd"), format(prev.to, "yyyy-MM-dd"));
         
-        let farmerBalance = { advance: 0, cattleFeed: 0, other1: 0, other2: 0, total: 0 };
+        let farmerBalance: any = { advance: 0, cattleFeed: 0, other1: 0, other2: 0, total: 0 };
         for (const entry of data.data || []) {
           const f = entry.farmers?.find((f: any) => f.farmer_id === normalized);
           if (f?.previous_bill) {
@@ -135,9 +152,12 @@ const FarmerPayment: React.FC = () => {
               cattleFeed: parseFloat(f.previous_bill.cattlefeed_remaining || 0),
               other1: parseFloat(f.previous_bill.other1_remaining || 0),
               other2: parseFloat(f.previous_bill.other2_remaining || 0),
+              // Other3 / Awshad / Pashu Vima
+              ...Object.fromEntries(NEW_DEBT_HEADS.map((head) => [head, parseFloat(f.previous_bill[`${head}_remaining`] || 0)])),
               total: 0
             };
-            farmerBalance.total = farmerBalance.advance + farmerBalance.cattleFeed + farmerBalance.other1 + farmerBalance.other2;
+            farmerBalance.total = farmerBalance.advance + farmerBalance.cattleFeed + farmerBalance.other1 + farmerBalance.other2 +
+              NEW_DEBT_HEADS.reduce((sum, head) => sum + (farmerBalance[head] || 0), 0);
             break;
           }
         }
@@ -442,6 +462,20 @@ const FarmerPayment: React.FC = () => {
                              )}
                            >
                              {t}
+                           </Button>
+                        ))}
+                        {/* Other3 / Awshad / Pashu Vima while the VLC has them switched on */}
+                        {enabledNewHeads.map((head) => (
+                           <Button
+                             key={head}
+                             variant={paymentType === head ? "default" : "outline"}
+                             onClick={() => setPaymentType(head)}
+                             className={cn(
+                               "rounded-xl h-12 text-xs font-bold transition-all",
+                               paymentType === head ? "bg-slate-900 text-white shadow-lg" : "hover:bg-slate-50 text-slate-600"
+                             )}
+                           >
+                             {headLabel(billHeads, head)}
                            </Button>
                         ))}
                       </div>

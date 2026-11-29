@@ -1,5 +1,6 @@
 import { api } from "./config";
 import { normalizeFarmerId } from "@/utils/farmerIdUtils";
+import { BILL_HEADS_VERSION } from "@/utils/billHeads";
 
 export interface GenerateBillRequest {
   farmer_id: string;
@@ -27,16 +28,19 @@ export interface BulkBillRequest {
 }
 
 export const billApi = {
+  // bill_heads_version: this page works out Other3 / Awshad / Pashu Vima / Seva Shulak.
+  // Without it the server refuses bill saves for a VLC that uses them.
   generateBill: (payload: GenerateBillRequest) => {
     const normalized = {
       ...payload,
-      farmer_id: normalizeFarmerId(payload.farmer_id)
+      farmer_id: normalizeFarmerId(payload.farmer_id),
+      bill_heads_version: BILL_HEADS_VERSION
     };
     return api.post("/bill/generate", normalized);
   },
 
-  generateBills: (billsData: BulkBillRequest) => 
-    api.post("/bill/generatebills", billsData),
+  generateBills: (billsData: BulkBillRequest) =>
+    api.post("/bill/generatebills", { ...billsData, bill_heads_version: BILL_HEADS_VERSION }),
 
   downloadBill: (farmerId: string) => 
     api.get("/bill/bill-download", { 

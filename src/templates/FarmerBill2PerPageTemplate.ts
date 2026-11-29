@@ -1,3 +1,6 @@
+import type { BillHeadConfig } from "@/utils/billHeads";
+import { printedBonusRate, printedCharges, printedNewHeadRows, sevaShulakLabel } from "./billHeadsPrint";
+
 export interface BillCollection {
   id: number;
   farmer_id: string;
@@ -81,6 +84,9 @@ export interface FarmerReportData {
     cow_amount?: number;
     buffalo_amount?: number;
   };
+  // The farmer's Seva Shulak and the VLC's bill heads (GET /bill/farmer-report)
+  seva_shulak_info?: { amount?: number | string } | null;
+  bill_heads?: BillHeadConfig | null;
 }
 
 export interface Template2PerPageData {
@@ -311,31 +317,54 @@ export const generateFarmer2PerPage = (templateData: Template2PerPageData): stri
       ded: advance.toFixed(2),
       rem: advanceRemaining.toFixed(2)
     });
-    
+
+    // Other3 / Awshad / Pashu Vima (switched on, or with money on them)
+    const newHeadRows = printedNewHeadRows(farmer, lang);
+    const nh = newHeadRows.reduce(
+      (sum, r) => ({ prev: sum.prev + r.previous, curr: sum.curr + r.taken, ded: sum.ded + r.deducted, rem: sum.rem + r.remaining }),
+      { prev: 0, curr: 0, ded: 0, rem: 0 }
+    );
+    newHeadRows.forEach((r) => {
+      deductionRows.push({
+        label: r.label,
+        prev: r.previous.toFixed(2),
+        curr: r.taken.toFixed(2),
+        ded: r.deducted.toFixed(2),
+        rem: r.remaining.toFixed(2)
+      });
+    });
+
     // Grand total row
     deductionRows.push({
       label: t.total,
-      prev: (prevCattleFeedRemaining + prevAdvanceRemaining).toFixed(2),
-      curr: (currentCattleFeed + currentAdvance).toFixed(2),
-      ded: (cattleFeed + advance).toFixed(2),
-      rem: (cattleFeedRemaining + advanceRemaining).toFixed(2),
+      prev: (prevCattleFeedRemaining + prevAdvanceRemaining + nh.prev).toFixed(2),
+      curr: (currentCattleFeed + currentAdvance + nh.curr).toFixed(2),
+      ded: (cattleFeed + advance + nh.ded).toFixed(2),
+      rem: (cattleFeedRemaining + advanceRemaining + nh.rem).toFixed(2),
       isBold: true
     });
 
     // Total quantity (liters) for bonus — use combined qty when buffalo entry of mixed farmer
     const totalQtyForBonus = combinedTotalQty;
-    // bonus_amount is per-liter rate; multiply by total liters to get bill bonus deduction
-    const bonusThisBill = bonusAmount * totalQtyForBonus;
+    // The saved bill's own charges when it has them (bonus = rate x litres otherwise);
+    // none without milk
+    const combinedMilkAmount = Number((farmer as any)._combinedTotalAmount || farmer.collections_summary?.total_amount || 0);
+    const charges = printedCharges(farmer, combinedMilkAmount, totalQtyForBonus);
+    const bonusThisBill = charges.bonus;
+    const sevaThisBill = charges.seva_shulak;
 
     // Bonus / Fixed deduction rows (only if present)
     if (bonusAmount > 0) {
       deductionRows.push({
-        label: `${t.bonus} (${bonusAmount.toFixed(2)} × ${totalQtyForBonus.toFixed(1)})`,
+        label: `${t.bonus} (${printedBonusRate(charges, bonusAmount, totalQtyForBonus).toFixed(2)} × ${totalQtyForBonus.toFixed(1)})`,
         prev: '', curr: bonusThisBill.toFixed(2), ded: '', rem: ''
       });
     }
     if (fixedAmount > 0) {
-      deductionRows.push({ label: bonusRemark, prev: '', curr: fixedAmount.toFixed(2), ded: '', rem: '' });
+      deductionRows.push({ label: bonusRemark, prev: '', curr: charges.fixed.toFixed(2), ded: '', rem: '' });
+    }
+    if (sevaThisBill > 0) {
+      deductionRows.push({ label: sevaShulakLabel(farmer, lang), prev: '', curr: sevaThisBill.toFixed(2), ded: '', rem: '' });
     }
     if (hasBonusOrFixed) {
       deductionRows.push({
@@ -344,6 +373,34 @@ export const generateFarmer2PerPage = (templateData: Template2PerPageData): stri
         isBold: true
       });
     }
+
+    // Add deduction columns — skip entirely when cow entry of a mixed farmer
+    const deductionColsFor = (rowIndex: number) => {
+      let deductionCols = '';
+      if (!hideDeductions) {
+        if (rowIndex < deductionRows.length) {
+          const ded = deductionRows[rowIndex];
+          const fontWeight = ded.isBold ? 'font-weight: bold;' : '';
+          const bgColor = ded.isBold ? 'background-color: #f0f0f0;' : '';
+          deductionCols = `
+            <td style="border-left: 1px solid black; padding: 6px 5px; text-align: left; font-size: 7px; ${fontWeight} ${bgColor}">${ded.label}</td>
+            <td style="border-left: 1px solid black; padding: 6px 5px; text-align: center; font-size: 8px; ${fontWeight} ${bgColor}">${ded.prev}</td>
+            <td style="border-left: 1px solid black; padding: 6px 5px; text-align: center; font-size: 8px; ${fontWeight} ${bgColor}">${ded.curr}</td>
+            <td style="border-left: 1px solid black; padding: 6px 5px; text-align: center; font-size: 8px; ${fontWeight} ${bgColor}">${ded.ded}</td>
+            <td style="border-left: 1px solid black; border-right: 1px solid black; padding: 6px 5px; text-align: center; font-size: 8px; ${fontWeight} ${bgColor}">${ded.rem}</td>
+          `;
+        } else {
+          deductionCols = `
+            <td style="border-left: 1px solid black; padding: 6px 5px;"></td>
+            <td style="border-left: 1px solid black; padding: 6px 5px;"></td>
+            <td style="border-left: 1px solid black; padding: 6px 5px;"></td>
+            <td style="border-left: 1px solid black; padding: 6px 5px;"></td>
+            <td style="border-left: 1px solid black; border-right: 1px solid black; padding: 6px 5px;"></td>
+          `;
+        }
+      }
+      return deductionCols;
+    };
 
     // Build unified table rows
     let tableRows = '';
@@ -391,30 +448,7 @@ export const generateFarmer2PerPage = (templateData: Template2PerPageData): stri
         eAmt += Number(e.amount);
       }
 
-      // Add deduction columns — skip entirely when cow entry of a mixed farmer
-      let deductionCols = '';
-      if (!hideDeductions) {
-        if (rowIndex < deductionRows.length) {
-          const ded = deductionRows[rowIndex];
-          const fontWeight = ded.isBold ? 'font-weight: bold;' : '';
-          const bgColor = ded.isBold ? 'background-color: #f0f0f0;' : '';
-          deductionCols = `
-            <td style="border-left: 1px solid black; padding: 6px 5px; text-align: left; font-size: 7px; ${fontWeight} ${bgColor}">${ded.label}</td>
-            <td style="border-left: 1px solid black; padding: 6px 5px; text-align: center; font-size: 8px; ${fontWeight} ${bgColor}">${ded.prev}</td>
-            <td style="border-left: 1px solid black; padding: 6px 5px; text-align: center; font-size: 8px; ${fontWeight} ${bgColor}">${ded.curr}</td>
-            <td style="border-left: 1px solid black; padding: 6px 5px; text-align: center; font-size: 8px; ${fontWeight} ${bgColor}">${ded.ded}</td>
-            <td style="border-left: 1px solid black; border-right: 1px solid black; padding: 6px 5px; text-align: center; font-size: 8px; ${fontWeight} ${bgColor}">${ded.rem}</td>
-          `;
-        } else {
-          deductionCols = `
-            <td style="border-left: 1px solid black; padding: 6px 5px;"></td>
-            <td style="border-left: 1px solid black; padding: 6px 5px;"></td>
-            <td style="border-left: 1px solid black; padding: 6px 5px;"></td>
-            <td style="border-left: 1px solid black; padding: 6px 5px;"></td>
-            <td style="border-left: 1px solid black; border-right: 1px solid black; padding: 6px 5px;"></td>
-          `;
-        }
-      }
+      const deductionCols = deductionColsFor(rowIndex);
 
       tableRows += `
         <tr>
@@ -432,8 +466,19 @@ export const generateFarmer2PerPage = (templateData: Template2PerPageData): stri
           ${deductionCols}
         </tr>
       `;
-      
+
       cd.setDate(cd.getDate() + 1);
+      rowIndex++;
+    }
+
+    // More deduction rows than days in the cycle: print the rest under the last day
+    while (!hideDeductions && rowIndex < deductionRows.length) {
+      tableRows += `
+        <tr>
+          ${'<td style="border-left: 1px solid black; padding: 6px 5px;"></td>'.repeat(11)}
+          ${deductionColsFor(rowIndex)}
+        </tr>
+      `;
       rowIndex++;
     }
 

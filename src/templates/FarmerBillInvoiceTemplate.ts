@@ -1,3 +1,7 @@
+import type { BillHeadConfig } from "@/utils/billHeads";
+import { printedBonusRate, printedCharges, printedNetPayable, printedNewHeadRows, sevaShulakLabel } from "./billHeadsPrint";
+import { netPayableOf } from "@/utils/billHeads";
+
 export interface FarmerBillData {
   date: string;
   shift: string;
@@ -125,6 +129,10 @@ export interface Template2Data {
   daily_commission?: DailyCommission;
   // Format 6: company / VLC / route lines at the top of the bill.
   bill_header?: BillHeaderInfo;
+  // The farmer's Seva Shulak for the bill (bills saved without stored charges) and
+  // the VLC's bill heads (names, switches) -- from GET /bill/farmer-report.
+  seva_shulak_info?: { amount?: number | string } | null;
+  bill_heads?: BillHeadConfig | null;
 }
 
 export interface BillTravelCommission {
@@ -228,6 +236,8 @@ export interface FarmerReportData {
     cow_amount?: number;
     buffalo_amount?: number;
   };
+  seva_shulak_info?: { amount?: number | string } | null;
+  bill_heads?: BillHeadConfig | null;
 }
 
 export interface Template3Data {
@@ -548,7 +558,7 @@ const FORMAT1_SUMMARY_CSS = `
     .deduction-table tr.total-row-ded { font-weight: bold; background: #f0f0f0; border-top: 1px solid black; border-bottom: 1px solid black; }
     .payment-details { text-align: left; padding: 2px; line-height: 1.4; }`;
 
-const computeFormat1Summary = (templateData: Template2Data, labels: any, toDate: Date) => {
+const computeFormat1Summary = (templateData: Template2Data, labels: any, toDate: Date, language: string = 'mr') => {
   // Milk totals from COMPLETE data (both milk types), not the per-page filtered rows
   let cowLiters = 0, buffaloLiters = 0, summaryTotalAmount = 0;
   templateData.data.forEach((item) => {
@@ -607,6 +617,11 @@ const computeFormat1Summary = (templateData: Template2Data, labels: any, toDate:
     });
   }
 
+  // Other3 / Awshad / Pashu Vima: switched on, or with money on them
+  printedNewHeadRows(templateData, language).forEach((row) => {
+    deductionInfo.push({ label: row.label, prev: row.previous, payment: row.taken, deduction: row.deducted });
+  });
+
   // Calculate balances
   const processedDeductionInfo = deductionInfo.map(d => ({
     ...d,
@@ -619,10 +634,14 @@ const computeFormat1Summary = (templateData: Template2Data, labels: any, toDate:
   const totalBal = processedDeductionInfo.reduce((sum, d) => sum + d.balance, 0);
 
   const summaryTotalLiters = cowLiters + buffaloLiters;
-  const bonusRate = templateData.bonus_deduction_info?.bonus_amount || 0;
-  const bonusAmount = bonusRate * summaryTotalLiters;
-  const fixedAmount = templateData.bonus_deduction_info?.fixed_amount || 0;
+  // The saved bill's own charges when it has them; none without milk
+  const charges = printedCharges(templateData, summaryTotalAmount, summaryTotalLiters);
+  const bonusRate = printedBonusRate(charges, templateData.bonus_deduction_info?.bonus_amount, summaryTotalLiters);
+  const bonusAmount = charges.bonus;
+  const fixedAmount = charges.fixed;
   const bonusFixedTotal = bonusAmount + fixedAmount;
+  const sevaAmount = charges.seva_shulak;
+  const sevaLabel = sevaShulakLabel(templateData, language);
 
   // Map total bonus from logs summary
   let totalBonusTillDate = templateData.bonus_deduction_info?.total_bonus_till_date || 0;
@@ -643,27 +662,26 @@ const computeFormat1Summary = (templateData: Template2Data, labels: any, toDate:
   // net_payable is the saved bill's. Generate Bill and Farmer Deduction already
   // put the travel commission into it, so it is printed here, never added again.
   // With no bill saved for the period it is worked out the way Farmer Deduction
-  // saves it: gross - deductions - bonus/fixed + travel commission.
-  const savedNet = templateData.current_bill?.net_payable;
-  const netPayable = savedNet !== undefined && savedNet !== null && savedNet !== ''
-    ? parseFloat(savedNet)
-    : summaryTotalAmount - totalDed - bonusFixedTotal + travelAmount;
+  // saves it: gross + travel commission - charges - deductions, never below 0.
+  const netPayable = printedNetPayable(templateData, summaryTotalAmount, travelAmount, charges.total, totalDed);
 
   return {
     cowLiters, buffaloLiters, summaryTotalAmount,
     processedDeductionInfo, totalPrev, totalPay, totalDed, totalBal,
     bonusRate, bonusAmount, fixedAmount, bonusFixedTotal, totalBonusTillDate,
+    sevaAmount, sevaLabel,
     netPayable, travelComm, isTravelValid, travelAmount
   };
 };
 
-const renderFormat1Summary = (templateData: Template2Data, labels: any, toDate: Date): string => {
+const renderFormat1Summary = (templateData: Template2Data, labels: any, toDate: Date, language: string = 'mr'): string => {
   const {
     cowLiters, buffaloLiters, summaryTotalAmount,
     processedDeductionInfo, totalPrev, totalPay, totalDed, totalBal,
     bonusRate, bonusAmount, fixedAmount, bonusFixedTotal, totalBonusTillDate,
+    sevaAmount, sevaLabel,
     netPayable, travelComm, isTravelValid, travelAmount
-  } = computeFormat1Summary(templateData, labels, toDate);
+  } = computeFormat1Summary(templateData, labels, toDate, language);
 
   return `
   <div class="summary-section">
@@ -695,7 +713,7 @@ const renderFormat1Summary = (templateData: Template2Data, labels: any, toDate: 
               <td>${totalBal.toFixed(2)}</td>
             </tr>
           </table>
-          ${(templateData.bonus_deduction_info || parseFloat(String(totalBonusTillDate)) > 0 || isTravelValid) ? `
+          ${(templateData.bonus_deduction_info || parseFloat(String(totalBonusTillDate)) > 0 || isTravelValid || sevaAmount > 0) ? `
           <div style="margin-top: 10px; padding: 8px; background-color: #f9f9f9; border: 1px solid #ddd; border-radius: 4px; line-height: 1.4;">
             <div style="font-weight: bold; margin-bottom: 4px;">${labels.additionalDeductions}:</div>
             ${bonusAmount > 0 ? `
@@ -707,6 +725,11 @@ const renderFormat1Summary = (templateData: Template2Data, labels: any, toDate: 
             <div style="display: flex; justify-content: space-between;">
               <span>${templateData.bonus_deduction_info?.remark || 'इमारत निधी'}:</span>
               <span>₹${fixedAmount.toFixed(2)}</span>
+            </div>` : ''}
+            ${sevaAmount > 0 ? `
+            <div style="display: flex; justify-content: space-between;">
+              <span>${sevaLabel}:</span>
+              <span>₹${sevaAmount.toFixed(2)}</span>
             </div>` : ''}
             <div style="display: flex; justify-content: space-between; margin-top: 4px; border-top: 1px solid #ddd; padding-top: 4px; font-weight: bold;">
               <span>${labels.totalBonusTillDate}:</span>
@@ -744,6 +767,7 @@ const renderFormat1Summary = (templateData: Template2Data, labels: any, toDate: 
             <div style="display: flex; justify-content: space-between; border-bottom: 1px solid #ddd; padding-bottom: 2px; margin-bottom: 2px;"><strong>एकूण दूध:</strong> <span>${(cowLiters + buffaloLiters).toFixed(2)}</span></div>
             <div style="display: flex; justify-content: space-between; border-bottom: 1px solid #ddd; padding-bottom: 2px; margin-bottom: 2px;"><strong>एकूण Deduction:</strong> <span>${totalDed.toFixed(2)}</span></div>
             ${bonusFixedTotal > 0 ? `<div style="display: flex; justify-content: space-between; border-bottom: 1px solid #ddd; padding-bottom: 2px; margin-bottom: 2px;"><strong>Bonus + Fixed Deduction:</strong> <span>${bonusFixedTotal.toFixed(2)}</span></div>` : ''}
+            ${sevaAmount > 0 ? `<div style="display: flex; justify-content: space-between; border-bottom: 1px solid #ddd; padding-bottom: 2px; margin-bottom: 2px;"><strong>${sevaLabel}:</strong> <span>${sevaAmount.toFixed(2)}</span></div>` : ''}
             <div style="display: flex; justify-content: space-between; font-size: 16px; border-top: 1px solid black; margin-top: 4px; padding-top: 4px; font-weight: bold;">
               <strong>${labels.netPayable}:</strong> <span>${netPayable.toFixed(2)}</span>
             </div>
@@ -1062,7 +1086,7 @@ export const generateTemplate2 = (templateData: Template2Data, language: string 
     labels.dailyCommissionNote.replace('{amount}', (daily.billed_amount || 0).toFixed(2))
   }</div>` : ''}
 
-  ${!templateData.hideSummary ? renderFormat1Summary(templateData, labels, toDate) : ''}
+  ${!templateData.hideSummary ? renderFormat1Summary(templateData, labels, toDate, language) : ''}
   </div>
 </body>
 </html>`;
@@ -1301,10 +1325,19 @@ export const generateTemplateDetailedHorizontal = (templateData: Template2Data, 
   });
 
 
-  const bonusRate = templateData.bonus_deduction_info?.bonus_amount || 0;
-  const bonusAmount = bonusRate * (cowMLtr + cowELtr + buffMLtr + buffELtr);
-  const fixedAmount = templateData.bonus_deduction_info?.fixed_amount || 0;
-  const bonusFixedTotal = bonusAmount + fixedAmount;
+  // The saved bill's own charges when it has them; none without milk
+  const charges = printedCharges(templateData, totalMAmt + totalEAmt, cowMLtr + cowELtr + buffMLtr + buffELtr);
+  const bonusAmount = charges.bonus;
+  const fixedAmount = charges.fixed;
+  const sevaAmount = charges.seva_shulak;
+  const sevaLabel = sevaShulakLabel(templateData, language);
+  const bonusFixedTotal = charges.total;
+  // Other3 / Awshad / Pashu Vima rows, and their totals
+  const newHeadRows = printedNewHeadRows(templateData, language);
+  const nh = newHeadRows.reduce(
+    (t, r) => ({ prev: t.prev + r.previous, taken: t.taken + r.taken, ded: t.ded + r.deducted }),
+    { prev: 0, taken: 0, ded: 0 }
+  );
 
   let totalBonusTillDate = templateData.bonus_deduction_info?.total_bonus_till_date || 0;
   if (templateData.bonus_deduction_logs_summary?.farmers) {
@@ -1333,14 +1366,19 @@ export const generateTemplateDetailedHorizontal = (templateData: Template2Data, 
     dedFeed: parseFloat(templateData.current_bill?.cattlefeed_total || '0'),
     otherDeductions: parseFloat(templateData.current_bill?.other1_total || '0') + parseFloat(templateData.current_bill?.other2_total || '0'),
     totalAmount: totalMAmt + totalEAmt,
-    totalDeductions: parseFloat(templateData.current_bill?.advance_total || '0') + parseFloat(templateData.current_bill?.cattlefeed_total || '0') + parseFloat(templateData.current_bill?.other1_total || '0') + parseFloat(templateData.current_bill?.other2_total || '0') + bonusFixedTotal,
-    receivedAmount: (totalMAmt + totalEAmt) - (parseFloat(templateData.current_bill?.advance_total || '0') + parseFloat(templateData.current_bill?.cattlefeed_total || '0') + parseFloat(templateData.current_bill?.other1_total || '0') + parseFloat(templateData.current_bill?.other2_total || '0') + bonusFixedTotal),
+    // debts deducted (all seven heads) + bonus, fixed and Seva Shulak
+    totalDeductions: parseFloat(templateData.current_bill?.advance_total || '0') + parseFloat(templateData.current_bill?.cattlefeed_total || '0') + parseFloat(templateData.current_bill?.other1_total || '0') + parseFloat(templateData.current_bill?.other2_total || '0') + nh.ded + bonusFixedTotal,
   };
+  // Paid to the farmer: milk + travel commission - charges - debts, never below 0
+  const debtsDeducted = summary.totalDeductions - bonusFixedTotal;
+  const amountPaid = netPayableOf(summary.totalAmount, travelAmount, bonusFixedTotal, debtsDeducted);
 
   // Check if we need to show Other2 row (Kirana always shows)
   const showOther2 = (parseFloat(templateData.previous_bill?.other2_remaining || '0') > 0 || 
                      parseFloat(templateData.current_bill?.other2_total || '0') > 0 ||
                      (templateData.payments || []).some(p => p.payment_type.toLowerCase().includes('other2')));
+  // header + Other1, feed, advance (+ Other2) + the new heads + total
+  const summaryRows = 5 + (showOther2 ? 1 : 0) + newHeadRows.length;
 
   return `
 <!DOCTYPE html>
@@ -1429,10 +1467,11 @@ export const generateTemplateDetailedHorizontal = (templateData: Template2Data, 
         <td style="width: 12%;">${labels.ekunBaaki}</td>
         <td style="width: 12%;">${labels.kapatRakkam}</td>
         <td style="width: 12%;">${labels.yeneBaaki}</td>
-        <td rowspan="5" style="width: 28%; padding: 0;">
+        <td rowspan="${summaryRows}" style="width: 28%; padding: 0;">
           <table style="width: 100%; border: none; height: 100%;" class="no-border">
             ${bonusAmount > 0 ? `<tr><td style="padding-left: 8px; font-size: 9px;">${labels.bonusDeduction} : </td><td class="text-right bold" style="padding-right: 8px; font-size: 9px;">${bonusAmount.toFixed(2)}</td></tr>` : ''}
             ${fixedAmount > 0 ? `<tr><td style="padding-left: 8px; font-size: 9px;">${templateData.bonus_deduction_info?.remark || 'इमारत निधी'} : </td><td class="text-right bold" style="padding-right: 8px; font-size: 9px;">${fixedAmount.toFixed(2)}</td></tr>` : ''}
+            ${sevaAmount > 0 ? `<tr><td style="padding-left: 8px; font-size: 9px;">${sevaLabel} : </td><td class="text-right bold" style="padding-right: 8px; font-size: 9px;">${sevaAmount.toFixed(2)}</td></tr>` : ''}
             ${isTravelValid ?
               (templateData.travel_commission.cow_amount !== undefined && templateData.travel_commission.buffalo_amount !== undefined) ?
                 `<tr><td style="padding-left: 8px; font-size: 9px;">${labels.cow} ${labels.travelCommission} : </td><td class="text-right bold" style="padding-right: 8px; font-size: 9px;">${templateData.travel_commission.cow_amount.toFixed(2)}</td></tr>
@@ -1442,7 +1481,7 @@ export const generateTemplateDetailedHorizontal = (templateData: Template2Data, 
               : ''}
             <tr class="bold"><td style="padding-left: 8px; font-size: 10px;">बिल रक्कम : </td><td class="text-right" style="padding-right: 8px; font-size: 10px;">${summary.totalAmount.toFixed(2)}</td></tr>
             <tr class="bold"><td style="padding-left: 8px; font-size: 10px;">${labels.ekunKapat} : </td><td class="text-right" style="padding-right: 8px; font-size: 10px;">${(summary.totalDeductions).toFixed(2)}</td></tr>
-            <tr class="bold" style="font-size: 11px; border-top: 1px solid black; background: #eee;"><td style="padding-left: 8px; padding-top: 4px; padding-bottom: 4px;">${labels.adaRakkam} : </td><td class="text-right" style="padding-right: 8px;">${(summary.receivedAmount + travelAmount).toFixed(2)}</td></tr>
+            <tr class="bold" style="font-size: 11px; border-top: 1px solid black; background: #eee;"><td style="padding-left: 8px; padding-top: 4px; padding-bottom: 4px;">${labels.adaRakkam} : </td><td class="text-right" style="padding-right: 8px;">${amountPaid.toFixed(2)}</td></tr>
           </table>
         </td>
       </tr>
@@ -1479,22 +1518,32 @@ export const generateTemplateDetailedHorizontal = (templateData: Template2Data, 
         <td class="text-right">${(parseFloat(templateData.current_bill?.other2_total || '0')).toFixed(2)}</td>
         <td class="text-right">${(parseFloat(templateData.previous_bill?.other2_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other2')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) - parseFloat(templateData.current_bill?.other2_total || '0')).toFixed(2)}</td>
       </tr>` : ''}
+      ${newHeadRows.map(r => `
+      <tr>
+        <td class="bold text-center">${r.label}</td>
+        <td class="text-right">${r.previous.toFixed(2)}</td>
+        <td class="text-right">${r.taken.toFixed(2)}</td>
+        <td class="text-right">${(r.previous + r.taken).toFixed(2)}</td>
+        <td class="text-right">${r.deducted.toFixed(2)}</td>
+        <td class="text-right">${r.remaining.toFixed(2)}</td>
+      </tr>`).join('')}
       <tr class="bold">
         <td class="text-center">${labels.total}</td>
-        <td class="text-right">${(summary.prevAdvance + summary.prevFeed + parseFloat(templateData.previous_bill?.other1_remaining || '0') + (showOther2 ? parseFloat(templateData.previous_bill?.other2_remaining || '0') : 0)).toFixed(2)}</td>
-        <td class="text-right">${(summary.currAdvance + summary.currFeed + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other1')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) + (showOther2 ? (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other2')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) : 0)).toFixed(2)}</td>
-        <td class="text-right">${(summary.prevAdvance + summary.prevFeed + summary.currAdvance + summary.currFeed + parseFloat(templateData.previous_bill?.other1_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other1')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) + (showOther2 ? parseFloat(templateData.previous_bill?.other2_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other2')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) : 0)).toFixed(2)}</td>
-        <td class="text-right">${(summary.dedAdvance + summary.dedFeed + parseFloat(templateData.current_bill?.other1_total || '0') + (showOther2 ? parseFloat(templateData.current_bill?.other2_total || '0') : 0)).toFixed(2)}</td>
-        <td class="text-right">${((summary.prevAdvance + summary.prevFeed + summary.currAdvance + summary.currFeed + parseFloat(templateData.previous_bill?.other1_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other1')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) + (showOther2 ? parseFloat(templateData.previous_bill?.other2_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other2')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) : 0)) - (summary.dedAdvance + summary.dedFeed + parseFloat(templateData.current_bill?.other1_total || '0') + (showOther2 ? parseFloat(templateData.current_bill?.other2_total || '0') : 0))).toFixed(2)}</td>
+        <td class="text-right">${(summary.prevAdvance + summary.prevFeed + parseFloat(templateData.previous_bill?.other1_remaining || '0') + (showOther2 ? parseFloat(templateData.previous_bill?.other2_remaining || '0') : 0) + nh.prev).toFixed(2)}</td>
+        <td class="text-right">${(summary.currAdvance + summary.currFeed + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other1')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) + (showOther2 ? (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other2')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) : 0) + nh.taken).toFixed(2)}</td>
+        <td class="text-right">${(summary.prevAdvance + summary.prevFeed + summary.currAdvance + summary.currFeed + parseFloat(templateData.previous_bill?.other1_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other1')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) + (showOther2 ? parseFloat(templateData.previous_bill?.other2_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other2')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) : 0) + nh.prev + nh.taken).toFixed(2)}</td>
+        <td class="text-right">${(summary.dedAdvance + summary.dedFeed + parseFloat(templateData.current_bill?.other1_total || '0') + (showOther2 ? parseFloat(templateData.current_bill?.other2_total || '0') : 0) + nh.ded).toFixed(2)}</td>
+        <td class="text-right">${((summary.prevAdvance + summary.prevFeed + summary.currAdvance + summary.currFeed + parseFloat(templateData.previous_bill?.other1_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other1')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) + (showOther2 ? parseFloat(templateData.previous_bill?.other2_remaining || '0') + (templateData.payments || []).filter(p => p.payment_type.toLowerCase().includes('other2')).reduce((sum, p) => sum + parseFloat(p.amount_taken || '0'), 0) : 0) + nh.prev + nh.taken) - (summary.dedAdvance + summary.dedFeed + parseFloat(templateData.current_bill?.other1_total || '0') + (showOther2 ? parseFloat(templateData.current_bill?.other2_total || '0') : 0) + nh.ded)).toFixed(2)}</td>
       </tr>
     </table>
   </div>
 
   <div style="margin-top: 5px; font-weight: bold; font-size: 11px; border-bottom: 2px solid black; padding-bottom: 5px; display: flex; justify-content: space-between;">
-    ${(bonusAmount > 0 || fixedAmount > 0 || parseFloat(String(totalBonusTillDate)) > 0) ? `
+    ${(bonusAmount > 0 || fixedAmount > 0 || sevaAmount > 0 || parseFloat(String(totalBonusTillDate)) > 0) ? `
     <div style="text-align: right;">
       ${bonusAmount > 0 ? `<span>${labels.bonusDeduction} : ${bonusAmount.toFixed(2)}</span> &nbsp;&nbsp;` : ''}
       ${fixedAmount > 0 ? `<span>${templateData.bonus_deduction_info?.remark || 'इमारत निधी'}: ${fixedAmount.toFixed(2)}</span> &nbsp;&nbsp;` : ''}
+      ${sevaAmount > 0 ? `<span>${sevaLabel}: ${sevaAmount.toFixed(2)}</span> &nbsp;&nbsp;` : ''}
       <span>${labels.totalBonusTillDate}: ${parseFloat(String(totalBonusTillDate)).toFixed(2)}</span>
     </div>` : ''}
   </div>
@@ -1555,11 +1604,19 @@ export const generateTemplate3Farmers = (templateData: Template3Data, language: 
     const summary = farmer.collections_summary;
     const currentBill = farmer.current_bill;
     const previousBill = farmer.previous_bill;
-    const prevBalance = previousBill ? (Number(previousBill.advance_remaining) + Number(previousBill.cattlefeed_remaining) + Number(previousBill.other1_remaining) + Number(previousBill.other2_remaining)) : 0;
-    const bonusRate = Number(farmer.bonus_deduction_info?.bonus_amount || 0);
-    const fixedAmount = Number(farmer.bonus_deduction_info?.fixed_amount || 0);
-    const bonusAmount = bonusRate * Number(summary.total_quantity || 0);
-    const bonusFixedTotal = bonusAmount + fixedAmount;
+    // Other3 / Awshad / Pashu Vima rows (switched on, or with money on them)
+    const newHeadRows = printedNewHeadRows(farmer, language);
+    const newHeadsPrev = newHeadRows.reduce((sum, r) => sum + r.previous, 0);
+    const newHeadsDeducted = newHeadRows.reduce((sum, r) => sum + r.deducted, 0);
+    const prevBalance = (previousBill ? (Number(previousBill.advance_remaining) + Number(previousBill.cattlefeed_remaining) + Number(previousBill.other1_remaining) + Number(previousBill.other2_remaining)) : 0) + newHeadsPrev;
+    // The saved bill's own charges when it has them; none without milk
+    const charges = printedCharges(farmer, Number(summary.total_amount || 0), Number(summary.total_quantity || 0));
+    const bonusRate = printedBonusRate(charges, farmer.bonus_deduction_info?.bonus_amount, Number(summary.total_quantity || 0));
+    const fixedAmount = charges.fixed;
+    const bonusAmount = charges.bonus;
+    const sevaAmount = charges.seva_shulak;
+    const sevaLabel = sevaShulakLabel(farmer, language);
+    const bonusFixedTotal = charges.total;
 
     const getSumOfPayments = (type: string) => {
       const searchType = type.toLowerCase().trim().replace(/\s/g, '');
@@ -1579,13 +1636,13 @@ export const generateTemplate3Farmers = (templateData: Template3Data, language: 
     const other1Total = Number(currentBill?.other1_total || 0) || getSumOfPayments('other1');
     const other2Total = Number(currentBill?.other2_total || 0) || getSumOfPayments('other2');
 
-    const currentDeductions = (feedTotal + advanceTotal + other1Total + other2Total + bonusFixedTotal);
+    const currentDeductions = (feedTotal + advanceTotal + other1Total + other2Total + newHeadsDeducted + bonusFixedTotal);
     
     const travelComm = farmer.travel_commission;
     const isTravelValid = !!travelComm && travelComm.amount > 0;
     const travelAmount = isTravelValid ? travelComm.amount : 0;
     // The saved net_payable already holds the travel commission -- not added again
-    const netPayable = Number(currentBill?.net_payable || summary.total_amount) - (currentDeductions - bonusFixedTotal);
+    const netPayable = Number(currentBill?.net_payable || summary.total_amount) - (feedTotal + advanceTotal + other1Total + other2Total);
 
     const bonusRemark = farmer.bonus_deduction_info?.remark || 'इमारत निधी';
 
@@ -1665,12 +1722,13 @@ export const generateTemplate3Farmers = (templateData: Template3Data, language: 
             <td style="padding: 6px 2px; width: 15%; border-right: 1px solid black;"><b>${labels.prevRemaining}:</b> ${Number(prevBalance).toFixed(0)}</td>
           <tr style="background: #fdfdfd; border-bottom: 1px solid black; font-size: 11px;">
             <td style="padding: 6px 2px; width: 40%; border-right: 1px solid black;">
-               <b>${labels.deduction}:</b> ${labels.other1}:${Number(other1Total).toFixed(0)} | ${labels.feed}:${Number(feedTotal).toFixed(0)} | ${labels.advance}:${Number(advanceTotal).toFixed(0)}${showOther2 ? ` | ${labels.other2}:${Number(other2Total).toFixed(0)}` : ''}
+               <b>${labels.deduction}:</b> ${labels.other1}:${Number(other1Total).toFixed(0)} | ${labels.feed}:${Number(feedTotal).toFixed(0)} | ${labels.advance}:${Number(advanceTotal).toFixed(0)}${showOther2 ? ` | ${labels.other2}:${Number(other2Total).toFixed(0)}` : ''}${newHeadRows.map(r => ` | ${r.label}:${r.deducted.toFixed(0)}`).join('')}
             </td>
             <td style="padding: 6px 2px; border-right: 1px solid black;" colspan="2">
-              ${(bonusAmount > 0 || fixedAmount > 0 || parseFloat(String(totalBonusTillDate)) > 0 || isTravelValid) ? `
+              ${(bonusAmount > 0 || fixedAmount > 0 || sevaAmount > 0 || parseFloat(String(totalBonusTillDate)) > 0 || isTravelValid) ? `
                   ${bonusAmount > 0 ? `<b>${labels.bonusDeduction}</b> (${bonusRate} x ${Number(summary.total_quantity).toFixed(1)}): ${bonusAmount.toFixed(2)} | ` : ''}
                   ${fixedAmount > 0 ? `<b>${bonusRemark}</b>: ${fixedAmount.toFixed(2)} | ` : ''}
+                  ${sevaAmount > 0 ? `<b>${sevaLabel}</b>: ${sevaAmount.toFixed(2)} | ` : ''}
                   ${isTravelValid ? `<b>${labels.travelCommission}</b>: ${travelAmount.toFixed(2)} | ` : ''}
                   <b>${labels.totalBonusTillDate}</b>: ${parseFloat(String(totalBonusTillDate)).toFixed(2)}
               ` : ''}
@@ -1987,8 +2045,14 @@ export const generateTemplate4 = (templateData: Template2Data, language: string 
   const remCattleFeedAmt = Math.trunc(parseFloat(templateData.previous_bill?.cattlefeed_remaining || '0'));
   const curCattleFeedAmt = Math.trunc(parseFloat(templateData.current_bill?.cattlefeed_total || '0'));
   const otherCuttingAmt = Math.trunc(parseFloat(templateData.current_bill?.other2_total || '0'));     // Other 2
+  // Other3 / Awshad / Pashu Vima (rows left blank to fill in, like the heads above) and
+  // Seva Shulak, a known charge per bill, printed like Anamat
+  const newHeadRows = printedNewHeadRows(templateData, language);
+  const newHeadsDeducted = Math.trunc(newHeadRows.reduce((sum, r) => sum + r.deducted, 0));
+  const sevaAmt = Math.trunc(printedCharges(templateData, milkAmountTotal, summaryTotalLiters).seva_shulak);
+  const sevaLabel = sevaShulakLabel(templateData, language);
 
-  const totalDeductionAmt = anamatAmt + advLongTermAmt + advShortTermAmt + remCattleFeedAmt + curCattleFeedAmt + otherCuttingAmt;
+  const totalDeductionAmt = anamatAmt + advLongTermAmt + advShortTermAmt + remCattleFeedAmt + curCattleFeedAmt + otherCuttingAmt + newHeadsDeducted + sevaAmt;
 
   // Remaining balances (prev remaining + taken this period - deducted this bill), per account
   const remainingBalances = [
@@ -2157,6 +2221,20 @@ export const generateTemplate4 = (templateData: Template2Data, language: string 
       <td class="label-cell"></td>
       <td class="value-cell"></td>
     </tr>
+    ${newHeadRows.map((r, i) => `
+    <tr>
+      <td class="label-cell">${7 + i}. ${r.label}</td>
+      <td class="value-cell"></td>
+      <td class="label-cell"></td>
+      <td class="value-cell"></td>
+    </tr>`).join('')}
+    ${sevaAmt > 0 ? `
+    <tr>
+      <td class="label-cell">${7 + newHeadRows.length}. ${sevaLabel}</td>
+      <td class="value-cell">${fmtAmt(sevaAmt)}</td>
+      <td class="label-cell"></td>
+      <td class="value-cell"></td>
+    </tr>` : ''}
     <tr>
       <td class="label-cell">${t4.totalDeductionAmt}</td>
       <td class="value-cell" style="font-weight: bold;"></td>
@@ -2499,7 +2577,7 @@ export const generateTemplate6 = (templateData: Template2Data, language: string 
   };
 
   // Format 1's deduction figures, drawn in the same compact style as the collection tables
-  const sm = computeFormat1Summary(templateData, labels, toDate);
+  const sm = computeFormat1Summary(templateData, labels, toDate, language);
   const travel = sm.travelComm;
   const showBonusTillDate = !!templateData.bonus_deduction_info || parseFloat(String(sm.totalBonusTillDate)) > 0 || sm.isTravelValid;
   const summaryRow = (label: string, value: number) => `<tr><td class="lbl">${label}</td><td class="num">${value.toFixed(2)}</td></tr>`;
@@ -2547,6 +2625,7 @@ export const generateTemplate6 = (templateData: Template2Data, language: string 
         ${summaryRow(labels.ekunKapat, sm.totalDed)}
         ${sm.bonusAmount > 0 ? summaryRow(`${labels.bonusDeduction} (${sm.bonusRate} x ${(sm.cowLiters + sm.buffaloLiters).toFixed(1)})`, sm.bonusAmount) : ''}
         ${sm.fixedAmount > 0 ? summaryRow(labels.fixedDeduction, sm.fixedAmount) : ''}
+        ${sm.sevaAmount > 0 ? summaryRow(sm.sevaLabel, sm.sevaAmount) : ''}
         ${showBonusTillDate ? summaryRow(labels.totalBonusTillDate, parseFloat(String(sm.totalBonusTillDate))) : ''}
         ${sm.isTravelValid && travel!.cow_amount !== undefined && travel!.buffalo_amount !== undefined
           ? summaryRow(`${labels.cow} ${labels.travelCommission}`, travel!.cow_amount) + summaryRow(`${labels.buffalo} ${labels.travelCommission}`, travel!.buffalo_amount)
@@ -2733,7 +2812,7 @@ export const generateTemplate8 = (templateData: Template2Data, language: string 
   const typeText = types.map(type => (type === 'Buffalo' ? labels.buffalo : labels.cow)).join(' + ');
 
   // Deductions as Format 1 works them out; Other 1 under its generic name
-  const sm = computeFormat1Summary(templateData, { ...labels, other1: labels.other1Generic }, toDate);
+  const sm = computeFormat1Summary(templateData, { ...labels, other1: labels.other1Generic }, toDate, language);
   const showBonusTillDate = !!templateData.bonus_deduction_info || parseFloat(String(sm.totalBonusTillDate)) > 0;
   const deductionTable = `<table class="grid">
       <thead>
@@ -2806,6 +2885,7 @@ export const generateTemplate8 = (templateData: Template2Data, language: string 
     summaryLine(labels.ekunKapat, sm.totalDed.toFixed(2)),
     sm.bonusAmount > 0 ? summaryLine(labels.bonusDeduction, sm.bonusAmount.toFixed(2)) : '',
     sm.fixedAmount > 0 ? summaryLine(labels.fixedDeduction, sm.fixedAmount.toFixed(2)) : '',
+    sm.sevaAmount > 0 ? summaryLine(sm.sevaLabel, sm.sevaAmount.toFixed(2)) : '',
     showBonusTillDate ? summaryLine(labels.totalBonusTillDate, parseFloat(String(sm.totalBonusTillDate)).toFixed(2)) : '',
     sm.isTravelValid ? summaryLine(labels.travelCommission, sm.travelAmount.toFixed(2)) : '',
     summaryLine(labels.totalRemaining, sm.totalBal.toFixed(2)),

@@ -29,6 +29,9 @@ import { generateRemainingBalanceReportPDF } from "@/templates/RemainingBalanceR
 import { generateRemainingBalanceReportExcel } from "@/templates/RemainingBalanceReportExcelTemplate";
 import { cn } from "@/lib/utils";
 import { useTranslation } from 'react-i18next';
+import { billHeadsApi } from "@/services/billHeadsApi";
+import type { BillHeadConfig } from "@/utils/billHeads";
+import { money2, newRemainingColumns, totalRemaining } from "@/utils/remainingBalance";
 
 const RemainingBalanceReport = () => {
   const { i18n } = useTranslation();
@@ -43,6 +46,8 @@ const RemainingBalanceReport = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [language, setLanguage] = useState<string>(i18n.language || 'en');
+  // The VLC's bill heads: names of Other3 / Awshad / Pashu Vima
+  const [billHeads, setBillHeads] = useState<BillHeadConfig | null>(null);
 
   const handleShowReport = async () => {
     if (!vlcId) {
@@ -52,18 +57,17 @@ const RemainingBalanceReport = () => {
 
     setLoading(true);
     try {
-      const data = await reportsApi.getFarmerBalances({
-        dairy_id: vlcId,
-        date
-      });
+      const [data, headConfig] = await Promise.all([
+        reportsApi.getFarmerBalances({ dairy_id: vlcId, date }),
+        billHeadsApi.get(vlcId),
+      ]);
+      setBillHeads(headConfig);
       
       if (data.success && Array.isArray(data.data)) {
         // Filter out farmer_id = 0, all zero balances, and keep only latest data per farmer
         const filtered = data.data.filter((f: any) => {
           if (f.farmer_id === '0' || f.farmer_id === 0) return false;
-          const total = parseFloat(f.advance_remaining || 0) + parseFloat(f.other1_remaining || 0) + 
-                        parseFloat(f.other2_remaining || 0) + parseFloat(f.cattlefeed_remaining || 0);
-          return total > 0;
+          return totalRemaining(f) > 0;
         });
         const latestMap = new Map();
         filtered.forEach((f: any) => {
@@ -95,12 +99,9 @@ const RemainingBalanceReport = () => {
   const endIndex = startIndex + itemsPerPage;
   const paginatedFarmers = filteredFarmers.slice(startIndex, endIndex);
 
-  const totalBalance = filteredFarmers.reduce((sum, farmer) => 
-    sum + parseFloat(farmer.advance_remaining || 0) + 
-    parseFloat(farmer.other1_remaining || 0) + 
-    parseFloat(farmer.other2_remaining || 0) + 
-    parseFloat(farmer.cattlefeed_remaining || 0), 0
-  );
+  const totalBalance = filteredFarmers.reduce((sum, farmer) => sum + totalRemaining(farmer), 0);
+  // Other3 / Awshad / Pashu Vima columns: switched on, or owed by a farmer
+  const newColumns = newRemainingColumns(billHeads, farmers, i18n.language);
 
   const handleExportPDF = () => {
     if (filteredFarmers.length === 0) {
@@ -109,7 +110,7 @@ const RemainingBalanceReport = () => {
     }
     const selectedBranch = branches?.find(b => b.branch_id.toString() === vlcId);
     const vlcName = selectedBranch ? `${vlcNo.prefix(selectedBranch.username)}${selectedBranch.username} - ${selectedBranch.name}` : vlcId;
-    generateRemainingBalanceReportPDF(filteredFarmers, vlcName, date, totalBalance);
+    generateRemainingBalanceReportPDF(filteredFarmers, vlcName, date, totalBalance, newColumns);
     toast.success("PDF exported successfully");
   };
 
@@ -120,7 +121,7 @@ const RemainingBalanceReport = () => {
     }
     const selectedBranch = branches?.find(b => b.branch_id.toString() === vlcId);
     const vlcName = selectedBranch ? `${vlcNo.prefix(selectedBranch.username)}${selectedBranch.username} - ${selectedBranch.name}` : vlcId;
-    generateRemainingBalanceReportExcel(filteredFarmers, vlcName, date, totalBalance);
+    generateRemainingBalanceReportExcel(filteredFarmers, vlcName, date, totalBalance, newColumns);
     toast.success("Excel exported successfully");
   };
 
@@ -203,16 +204,16 @@ const RemainingBalanceReport = () => {
                 <TableHead className="font-semibold text-right">Other 1</TableHead>
                 <TableHead className="font-semibold text-right">Other 2</TableHead>
                 <TableHead className="font-semibold text-right">Cattle Feed</TableHead>
+                {newColumns.map((c) => (
+                  <TableHead key={c.field} className="font-semibold text-right">{c.label}</TableHead>
+                ))}
                 <TableHead className="font-semibold text-right">Total</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {paginatedFarmers.length > 0 ? (
                 paginatedFarmers.map((farmer, index) => {
-                  const total = parseFloat(farmer.advance_remaining || 0) + 
-                    parseFloat(farmer.other1_remaining || 0) + 
-                    parseFloat(farmer.other2_remaining || 0) + 
-                    parseFloat(farmer.cattlefeed_remaining || 0);
+                  const total = totalRemaining(farmer);
                   return (
                     <TableRow key={index} className="hover:bg-gray-50 bg-white border-gray-100">
                       <TableCell className="font-medium text-left">{farmer.farmer_id}</TableCell>
@@ -221,13 +222,16 @@ const RemainingBalanceReport = () => {
                       <TableCell className="text-right">₹{parseFloat(farmer.other1_remaining).toFixed(2)}</TableCell>
                       <TableCell className="text-right">₹{parseFloat(farmer.other2_remaining).toFixed(2)}</TableCell>
                       <TableCell className="text-right">₹{parseFloat(farmer.cattlefeed_remaining).toFixed(2)}</TableCell>
+                      {newColumns.map((c) => (
+                        <TableCell key={c.field} className="text-right">₹{money2(farmer[c.field])}</TableCell>
+                      ))}
                       <TableCell className="text-right font-semibold">₹{total.toFixed(2)}</TableCell>
                     </TableRow>
                   );
                 })
               ) : (
                 <TableRow>
-                  <TableCell colSpan={7} className="text-center py-10 text-gray-500">
+                  <TableCell colSpan={7 + newColumns.length} className="text-center py-10 text-gray-500">
                     {loading ? "Loading..." : "Select VLC and date, then click Show Report"}
                   </TableCell>
                 </TableRow>

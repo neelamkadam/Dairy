@@ -129,7 +129,7 @@ const Bonus = () => {
           farmer_id: farmerId,
           effective_from: effectiveFrom,
           bonus_deduction: parseFloat(amount),
-          fixed_deduction: 0,
+          // fixed_deduction left out: the farmer keeps their fixed amount
         };
         return bonusApi.createBonusDeduction(payload);
       });
@@ -163,7 +163,7 @@ const Bonus = () => {
             dairy_id: parseInt(selectedVlc),
             farmer_id: farmer.username,
             effective_from: effectiveFrom,
-            bonus_deduction: 0,
+            // bonus_deduction left out: the farmer keeps their bonus rate
             fixed_deduction: parseFloat(fixedAmount),
           };
           return bonusApi.createBonusDeduction(payload);

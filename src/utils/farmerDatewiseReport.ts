@@ -29,6 +29,8 @@ export interface FarmerPayments {
   cattleFeed: number;
   other1: number;
   other2: number;
+  // Given on Other3 / Awshad / Pashu Vima in the cycle
+  newHeads: { other3: number; awshad: number; pashu_vima: number };
   totalDeduction: number;
   // Repaid in the cycle, cattle feed included (it is stored apart from the rest).
   received: number;
@@ -65,7 +67,10 @@ export interface CollectionRow {
 export interface BillSummaryFarmer {
   farmer_id?: string | number | null;
   farmer_name?: string | null;
-  deductions?: { advance?: unknown; cattle_feed?: unknown; other1?: unknown; other2?: unknown } | null;
+  deductions?: {
+    advance?: unknown; cattle_feed?: unknown; other1?: unknown; other2?: unknown;
+    other3?: unknown; awshad?: unknown; pashu_vima?: unknown;
+  } | null;
   total_received?: unknown;
   received?: { cattle_feed?: unknown } | null;
   from_bills?: { net_payable?: unknown; is_finalized?: number | null; status?: string | null } | null;
@@ -121,7 +126,9 @@ const datesBetween = (from: string, to: string) => {
 };
 
 const emptyPayments = (): FarmerPayments => ({
-  advance: 0, cattleFeed: 0, other1: 0, other2: 0, totalDeduction: 0, received: 0, net: 0, bill: null,
+  advance: 0, cattleFeed: 0, other1: 0, other2: 0,
+  newHeads: { other3: 0, awshad: 0, pashu_vima: 0 },
+  totalDeduction: 0, received: 0, net: 0, bill: null,
 });
 
 const compareIds = (a: string, b: string) => {
@@ -188,6 +195,9 @@ export const buildFarmerDatewise = (
       f.payments.cattleFeed += num(d.cattle_feed);
       f.payments.other1 += num(d.other1);
       f.payments.other2 += num(d.other2);
+      f.payments.newHeads.other3 += num(d.other3);
+      f.payments.newHeads.awshad += num(d.awshad);
+      f.payments.newHeads.pashu_vima += num(d.pashu_vima);
       // total_received leaves cattle feed repayments out (they live in another table).
       f.payments.received += num(p.total_received) + num(p.received?.cattle_feed);
       // Every entry carries a placeholder bill; a real one has a status other than pending.
@@ -223,7 +233,8 @@ export const buildFarmerDatewise = (
       };
 
       const p = f.payments;
-      p.totalDeduction = p.advance + p.cattleFeed + p.other1 + p.other2;
+      p.totalDeduction = p.advance + p.cattleFeed + p.other1 + p.other2 +
+        p.newHeads.other3 + p.newHeads.awshad + p.newHeads.pashu_vima;
       p.net = (total.all?.amount ?? 0) - p.totalDeduction + p.received;
       p.bill = f.bills.length
         ? { netPayable: f.bills.reduce((s, b) => s + b.netPayable, 0), finalized: f.bills.every((b) => b.finalized) }

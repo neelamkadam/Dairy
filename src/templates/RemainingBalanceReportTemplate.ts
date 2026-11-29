@@ -1,11 +1,14 @@
 import pdfMake from "pdfmake/build/pdfmake";
 import { PDF_FONT } from "@/utils/pdfMakeFonts";
+import { money2, totalRemaining, type RemainingColumn } from "@/utils/remainingBalance";
 
 export const generateRemainingBalanceReportPDF = (
   farmers: any[],
   vlcName: string,
   date: string,
-  totalBalance: number
+  totalBalance: number,
+  // Other3 / Awshad / Pashu Vima columns shown on the page
+  newColumns: RemainingColumn[] = []
 ) => {
   const formatDate = (dateStr: string) => {
     const d = new Date(dateStr);
@@ -24,13 +27,11 @@ export const generateRemainingBalanceReportPDF = (
       { text: "Other 1", style: "tableHeader", alignment: "right" },
       { text: "Other 2", style: "tableHeader", alignment: "right" },
       { text: "Cattle Feed", style: "tableHeader", alignment: "right" },
+      ...newColumns.map((c) => ({ text: c.label, style: "tableHeader", alignment: "right" })),
       { text: "Total", style: "tableHeader", alignment: "right" },
     ],
     ...farmers.map((farmer) => {
-      const total = parseFloat(farmer.advance_remaining || 0) + 
-        parseFloat(farmer.other1_remaining || 0) + 
-        parseFloat(farmer.other2_remaining || 0) + 
-        parseFloat(farmer.cattlefeed_remaining || 0);
+      const total = totalRemaining(farmer);
       return [
         { text: farmer.farmer_id, alignment: "left" },
         { text: farmer.farmer_name, alignment: "left" },
@@ -38,6 +39,7 @@ export const generateRemainingBalanceReportPDF = (
         { text: `₹${parseFloat(farmer.other1_remaining).toFixed(2)}`, alignment: "right" },
         { text: `₹${parseFloat(farmer.other2_remaining).toFixed(2)}`, alignment: "right" },
         { text: `₹${parseFloat(farmer.cattlefeed_remaining).toFixed(2)}`, alignment: "right" },
+        ...newColumns.map((c) => ({ text: `₹${money2(farmer[c.field])}`, alignment: "right" })),
         { text: `₹${total.toFixed(2)}`, alignment: "right", bold: true },
       ];
     }),
@@ -66,7 +68,7 @@ export const generateRemainingBalanceReportPDF = (
       {
         table: {
           headerRows: 1,
-          widths: ["auto", "*", "auto", "auto", "auto", "auto", "auto"],
+          widths: ["auto", "*", "auto", "auto", "auto", "auto", ...newColumns.map(() => "auto"), "auto"],
           body: tableBody,
         },
         layout: {

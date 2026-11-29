@@ -23,3 +23,14 @@ export const SectionHeader = ({
     {children}
   </div>
 );
+
+// "Varies" next to a setting that differs between the selected VLCs
+export const VariesBadge = ({ show }: { show?: boolean }) =>
+  show ? (
+    <span
+      className="ml-1.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide bg-amber-100 text-amber-700"
+      title="Differs between the selected VLCs — each keeps its own value unless you change this setting"
+    >
+      Varies
+    </span>
+  ) : null;

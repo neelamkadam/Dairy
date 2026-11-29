@@ -1124,6 +1124,9 @@ const FarmerBillInvoiceReport = () => {
             ? format4BonusInfo
             : attachBonus(farmerInfo, bonusMap, templateDataItems.reduce((s, i) => s + i.liters, 0), toDate).bonus_deduction_info,
           bonus_deduction_logs_summary: (response.data as any).bonus_deduction_logs_summary,
+          // Seva Shulak and the VLC's bill heads (Other3 / Awshad / Pashu Vima)
+          seva_shulak_info: farmerInfo.seva_shulak_info ?? null,
+          bill_heads: (response.data as any).bill_heads ?? null,
           bankDetails: farmerInfo.farmer_details ? {
             accountNumber: farmerInfo.farmer_details.accountNumber,
             ifscCode: farmerInfo.farmer_details.ifscCode,
@@ -1302,6 +1305,8 @@ const FarmerBillInvoiceReport = () => {
 
         const farmersWithComm = chunk.map(farmer => ({
           ...farmer,
+          // The VLC's bill heads (Other3 / Awshad / Pashu Vima, Seva Shulak names)
+          bill_heads: (response.data as any).bill_heads ?? null,
           travel_commission: billTravelCommission(
             farmer.farmer_id,
             collectionsByFarmer.get(farmer.farmer_id) || farmer.collections,
@@ -1443,7 +1448,10 @@ const FarmerBillInvoiceReport = () => {
           payments: getNormalizedPayments(farmer),
           bonus_deduction_info: attachBonus(farmer, bonusMap, farmer.collections_summary?.total_quantity || 0, toDate).bonus_deduction_info,
           bonus_deduction_logs_summary: (response.data as any).bonus_deduction_logs_summary || null,
-          travel_commission: billTravelCommission(farmer.farmer_id, farmer.collections, farmer.current_bill, commissionLookup, toDate).travel
+          travel_commission: billTravelCommission(farmer.farmer_id, farmer.collections, farmer.current_bill, commissionLookup, toDate).travel,
+          // Seva Shulak and the VLC's bill heads (Other3 / Awshad / Pashu Vima)
+          seva_shulak_info: (farmer as any).seva_shulak_info ?? null,
+          bill_heads: (response.data as any).bill_heads ?? null
         };
 
         const hasCow = farmerBillData.some(d => d.type === 'Cow');

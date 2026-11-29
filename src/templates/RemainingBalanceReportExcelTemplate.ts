@@ -1,10 +1,13 @@
 import * as XLSX from "xlsx";
+import { money2, totalRemaining, type RemainingColumn } from "@/utils/remainingBalance";
 
 export const generateRemainingBalanceReportExcel = (
   farmers: any[],
   vlcName: string,
   date: string,
-  totalBalance: number
+  totalBalance: number,
+  // Other3 / Awshad / Pashu Vima columns shown on the page
+  newColumns: RemainingColumn[] = []
 ) => {
   const formatDate = (dateStr: string) => {
     const d = new Date(dateStr);
@@ -20,12 +23,9 @@ export const generateRemainingBalanceReportExcel = (
     [`Date: ${formatDate(date)}`],
     ["Remaining Amount Report"],
     [],
-    ["Farmer ID", "Farmer Name", "Advance", "Other 1", "Other 2", "Cattle Feed", "Total"],
+    ["Farmer ID", "Farmer Name", "Advance", "Other 1", "Other 2", "Cattle Feed", ...newColumns.map((c) => c.label), "Total"],
     ...farmers.map((farmer) => {
-      const total = parseFloat(farmer.advance_remaining || 0) + 
-        parseFloat(farmer.other1_remaining || 0) + 
-        parseFloat(farmer.other2_remaining || 0) + 
-        parseFloat(farmer.cattlefeed_remaining || 0);
+      const total = totalRemaining(farmer);
       return [
         farmer.farmer_id,
         farmer.farmer_name,
@@ -33,11 +33,12 @@ export const generateRemainingBalanceReportExcel = (
         parseFloat(farmer.other1_remaining).toFixed(2),
         parseFloat(farmer.other2_remaining).toFixed(2),
         parseFloat(farmer.cattlefeed_remaining).toFixed(2),
+        ...newColumns.map((c) => money2(farmer[c.field])),
         total.toFixed(2),
       ];
     }),
     [],
-    ["", "", "", "", "", "Total Remaining Balance", totalBalance.toFixed(2)],
+    ["", "", "", "", "", ...newColumns.map(() => ""), "Total Remaining Balance", totalBalance.toFixed(2)],
   ];
 
   const ws = XLSX.utils.aoa_to_sheet(data);

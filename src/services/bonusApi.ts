@@ -11,6 +11,9 @@ export interface BonusDeduction {
   created_at?: string;
 }
 
+export type NewBonusDeduction = Omit<BonusDeduction, "bonus_deduction" | "fixed_deduction"> &
+  Partial<Pick<BonusDeduction, "bonus_deduction" | "fixed_deduction">>;
+
 export interface BonusDeductionLog {
   dairy_id: number;
   farmer_id: string;
@@ -44,8 +47,10 @@ export const bonusApi = {
     });
   },
 
-  // POST /bonus-deductions
-  createBonusDeduction: (data: BonusDeduction) => {
+  // POST /bonus-deductions. A bill uses only the farmer's newest entry, so leave out the
+  // field not being set: the server copies it (and the remark) from the farmer's newest
+  // entry, so saving a bonus rate keeps the fixed amount and the other way round.
+  createBonusDeduction: (data: NewBonusDeduction) => {
     return api.post("/bonus-deductions", data);
   },
 

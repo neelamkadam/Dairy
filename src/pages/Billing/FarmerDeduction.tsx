@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { Fragment, useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,15 +34,35 @@ import { VLCDropdown } from "@/components/ui/vlc-dropdown";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { deductionApi } from "@/services/deductionApi";
 import { bonusApi } from "@/services/bonusApi";
-import { webUserApi } from "@/services/webUserApi";
+import { billHeadsApi } from "@/services/billHeadsApi";
 import { vlcCommissionApi } from "@/services/vlcCommissionApi";
 import { buildCommissionLookup, computeTravelCommission } from "@/utils/travelCommission";
 import { useAppSelector } from "@/redux/store";
 import { toast } from "react-toastify";
-import { applyReceivedToDebts, savedDeductionAfterReceived } from "./vlcBill";
+import { HEAD_FIELDS, applyReceivedToDebts, savedDeductionAfterReceived } from "./vlcBill";
+import {
+  DEBT_HEADS,
+  DEFAULT_PRIORITY,
+  NEW_DEBT_HEADS,
+  bonusEntryForBill,
+  headLabel,
+  normalizePriority,
+  parseBillHeadConfig,
+  type BillHeadConfig,
+  type DebtHead,
+} from "@/utils/billHeads";
+import {
+  allocatedDeductions,
+  billSaveFigures,
+  chargesOf,
+  finalAmountOf,
+  maxDeductionFor,
+  num,
+  storedChargesOf,
+} from "./farmerDeductionFigures";
 
 const FarmerDeduction = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { branches } = useAppSelector((state) => state.branch);
   const [searchTerm, setSearchTerm] = useState("");
   const [vlcName, setVlcName] = useState("");
@@ -100,10 +120,34 @@ const FarmerDeduction = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [farmerData, setFarmerData] = useState<any[]>([]);
-  const { userData } = useAppSelector((state) => state.authData);
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [previousRemainingOpen, setPreviousRemainingOpen] = useState(false);
-  const [priority, setPriority] = useState<string[]>(['bonus', 'fixed', 'advance', 'cattleFeed', 'other1', 'other2']);
+  // The VLC's deduction order (one order per VLC, shared with the app and Generate Bill).
+  // Bonus, fixed and Seva Shulak are always taken first, before any of these.
+  const [priority, setPriority] = useState<string[]>([...DEFAULT_PRIORITY]);
+  const [billHeads, setBillHeads] = useState<BillHeadConfig>(parseBillHeadConfig(null));
+  const priorityLabel = (item: string) => {
+    if (item === "cattlefeed") return t("cattle_feed", "Cattle Feed");
+    if (item === "advance") return t("advance", "Advance");
+    if (item === "other1") return t("other_1", "Other 1");
+    if (item === "other2") return t("other_2", "Other 2");
+    if ((NEW_DEBT_HEADS as string[]).includes(item)) return newHeadLabel(item as DebtHead);
+    return item;
+  };
+  // The VLC's own name for Other3 / Awshad / Pashu Vima, in the page's language
+  function newHeadLabel(head: DebtHead) {
+    return headLabel(billHeads, head as "other3", i18n.language);
+  }
+  // New heads with columns on this page, in their fixed order
+  const visibleNewHeads = () => NEW_DEBT_HEADS.filter((head) => shouldShowNewHead(head));
+  const previousNewHeads = () =>
+    NEW_DEBT_HEADS.filter((head) => farmerData.some((f) => num(f.previousBillDetails?.[head]) > 0));
+  // New heads get columns when the VLC has them on or any farmer has money on them
+  const shouldShowNewHead = (head: DebtHead) =>
+    !!billHeads.heads[head as "other3"]?.enabled ||
+    farmerData.some((f) => num(f[HEAD_FIELDS[head].owed]) > 0 || num(f[HEAD_FIELDS[head].deduction]) > 0);
+  const shouldShowSeva = () =>
+    billHeads.heads.seva_shulak.enabled || farmerData.some((f) => num(f.sevaShulakAmount) > 0);
   const [isBillFinalized, setIsBillFinalized] = useState(false);
   const [fetchLoading, setFetchLoading] = useState(false);
 
@@ -132,17 +176,29 @@ const FarmerDeduction = () => {
   }, [vlcName, branches]);
 
   useEffect(() => {
-    if (userData?.id) {
+    if (vlcName) {
       fetchPriority();
     }
-  }, [userData?.id]);
+  }, [vlcName]);
 
+  // The VLC's bill heads: switches, names of the new heads and the deduction order
   const fetchPriority = async () => {
+    const config = await billHeadsApi.get(vlcName);
+    setBillHeads(config);
+    setPriority(config.priority);
+  };
+
+  const savePriority = async (newPriority: string[]) => {
+    const order = normalizePriority(newPriority);
+    setPriority(order);
     try {
-      const { data } = await webUserApi.getPriority(parseInt(userData.id!));
-      setPriority(data.data);
+      const config = await billHeadsApi.save(vlcName, { priority: order });
+      setBillHeads(config);
+      setPriority(config.priority);
+      toast.success(t("priority_updated", "Priority updated"));
     } catch (error) {
-      console.error('❌ [API ERROR] getPriority:', error);
+      console.error('❌ [API ERROR] updatePriority:', error);
+      toast.error(t("failed_to_update_priority", "Failed to update priority"));
     }
   };
 
@@ -186,6 +242,12 @@ const FarmerDeduction = () => {
             existing.receivedOther1 += farmer.received?.other1 || 0;
             existing.receivedOther2 += farmer.received?.other2 || 0;
             existing.finalAmount += farmer.net_payable || 0;
+            for (const head of NEW_DEBT_HEADS) {
+              const f = HEAD_FIELDS[head];
+              existing[f.owed] += num(farmer.deductions?.[f.summary]);
+              existing[f.received] += num(farmer.received?.[f.summary]);
+            }
+            if (!existing.sevaShulakInfo && farmer.seva_shulak_info) existing.sevaShulakInfo = farmer.seva_shulak_info;
 
           } else {
             const initQuantity = farmer.quantity || 0;
@@ -221,14 +283,27 @@ const FarmerDeduction = () => {
                 parseFloat(farmer.previous_bill?.advance_remaining || 0) +
                 parseFloat(farmer.previous_bill?.cattlefeed_remaining || 0) +
                 parseFloat(farmer.previous_bill?.other1_remaining || 0) +
-                parseFloat(farmer.previous_bill?.other2_remaining || 0)
+                parseFloat(farmer.previous_bill?.other2_remaining || 0) +
+                NEW_DEBT_HEADS.reduce((sum, head) => sum + num(farmer.previous_bill?.[`${head}_remaining`]), 0)
               ),
               previousBillDetails: {
                 advance: parseFloat(farmer.previous_bill?.advance_remaining || 0),
                 cattleFeed: parseFloat(farmer.previous_bill?.cattlefeed_remaining || 0),
                 other1: parseFloat(farmer.previous_bill?.other1_remaining || 0),
-                other2: parseFloat(farmer.previous_bill?.other2_remaining || 0)
+                other2: parseFloat(farmer.previous_bill?.other2_remaining || 0),
+                ...Object.fromEntries(NEW_DEBT_HEADS.map((head) => [head, num(farmer.previous_bill?.[`${head}_remaining`])]))
               },
+              // Other3 / Awshad / Pashu Vima: owed = this cycle's + the previous bill's remaining
+              ...Object.fromEntries(NEW_DEBT_HEADS.flatMap((head) => {
+                const f = HEAD_FIELDS[head];
+                return [
+                  [f.owed, num(farmer.deductions?.[f.summary]) + num(farmer.previous_bill?.[`${head}_remaining`])],
+                  [f.deduction, 0],
+                  [f.received, num(farmer.received?.[f.summary])],
+                ];
+              })),
+              bonusFixedRate: 0,
+              sevaShulakInfo: farmer.seva_shulak_info || null,
               hasBill: false,
             });
           }
@@ -251,38 +326,15 @@ const FarmerDeduction = () => {
             end_date: format(endDate, "yyyy-MM-dd")
           });
 
-          // Create bonus/fixed map by farmer (get latest entry - highest ID)
-          const bonusMap = new Map();
-          (bonusResponse.data.data || []).forEach((bonus: any) => {
-            const existing = bonusMap.get(bonus.farmer_id);
-            if (!existing || bonus.id > existing.id) {
-              bonusMap.set(bonus.farmer_id, bonus);
-            }
-          });
-
+          // The farmer's newest bonus entry (highest id) in effect by the bill's last day --
+          // the same rule as Generate Bill, the app and the server. The amounts are worked
+          // out with the other charges once travel commission is known (chargesOf).
+          const bonusEntries: any[] = bonusResponse.data.data || [];
           processedData.forEach(farmer => {
-            const bonusEntry = bonusMap.get(farmer.farmer_id);
-            if (bonusEntry) {
-              // Check if period end date is greater than effective_from date
-              const periodEndDate = endDate;
-              const effectiveDate = bonusEntry.effective_from ? new Date(bonusEntry.effective_from) : null;
-              const shouldApplyBonusFixed = effectiveDate && periodEndDate && periodEndDate > effectiveDate;
-
-
-              if (shouldApplyBonusFixed) {
-                farmer.bonusRate = parseFloat(bonusEntry.bonus_deduction || 0);
-                farmer.bonusAmount = farmer.quantity * farmer.bonusRate;
-                farmer.fixedAmount = parseFloat(bonusEntry.fixed_deduction || 0);
-                farmer.effectiveFrom = bonusEntry.effective_from;
-                
-              } else {
-                farmer.bonusRate = 0;
-                farmer.bonusAmount = 0;
-                farmer.fixedAmount = 0;
-                farmer.effectiveFrom = bonusEntry.effective_from;
-                
-              }
-            }
+            const bonusEntry = bonusEntryForBill(bonusEntries, farmer.farmer_id, format(endDate, "yyyy-MM-dd"));
+            farmer.bonusRate = bonusEntry ? num(bonusEntry.bonus_deduction) : 0;
+            farmer.bonusFixedRate = bonusEntry ? num(bonusEntry.fixed_deduction) : 0;
+            farmer.effectiveFrom = bonusEntry?.effective_from ?? null;
           });
         } catch (error) {
           console.error('❌ [BONUS API ERROR]:', error);
@@ -332,6 +384,7 @@ const FarmerDeduction = () => {
           // A finalized bill stays as it was issued
           const isFarmerFinalized = farmer.from_bills?.is_finalized === 1 || (billDetail as any)?.is_finalized === 1;
           if (!isFarmerFinalized) applyReceivedToDebts(farmer);
+          if (isFarmerFinalized) farmer.savedCharges = storedChargesOf(billDetail) || storedChargesOf(farmer.from_bills);
 
           if (billDetail) {
             const advTotal = parseFloat((billDetail as any).advance_total || 0);
@@ -342,9 +395,14 @@ const FarmerDeduction = () => {
             const o1Remaining = parseFloat((billDetail as any).other1_remaining || 0);
             const o2Total = parseFloat((billDetail as any).other2_total || 0);
             const o2Remaining = parseFloat((billDetail as any).other2_remaining || 0);
+            // Other3 / Awshad / Pashu Vima on the saved bill
+            const newTotals: Record<string, number> = {};
+            for (const head of NEW_DEBT_HEADS) newTotals[head] = num((billDetail as any)[`${head}_total`]);
+            const newHeadOnBill = NEW_DEBT_HEADS.some((head) =>
+              newTotals[head] > 0 || num((billDetail as any)[`${head}_remaining`]) > 0);
 
-            const hasData = advTotal > 0 || advRemaining > 0 || cfTotal > 0 || cfRemaining > 0 || 
-                           o1Total > 0 || o1Remaining > 0 || o2Total > 0 || o2Remaining > 0;
+            const hasData = advTotal > 0 || advRemaining > 0 || cfTotal > 0 || cfRemaining > 0 ||
+                           o1Total > 0 || o1Remaining > 0 || o2Total > 0 || o2Remaining > 0 || newHeadOnBill;
 
             if (hasData) {
               // Keep aggregated amounts — they correctly include new daily advances/deductions
@@ -354,10 +412,15 @@ const FarmerDeduction = () => {
               farmer.cattleFeedDeduction = isFarmerFinalized ? cfTotal : savedDeductionAfterReceived(cfTotal, farmer.cattleFeedAmount, farmer.receivedCattleFeed);
               farmer.other1Deduction = isFarmerFinalized ? o1Total : savedDeductionAfterReceived(o1Total, farmer.other1Amount, farmer.receivedOther1);
               farmer.other2Deduction = isFarmerFinalized ? o2Total : savedDeductionAfterReceived(o2Total, farmer.other2Amount, farmer.receivedOther2);
+              for (const head of NEW_DEBT_HEADS) {
+                const f = HEAD_FIELDS[head];
+                farmer[f.deduction] = isFarmerFinalized ? newTotals[head] : savedDeductionAfterReceived(newTotals[head], farmer[f.owed], farmer[f.received]);
+              }
               farmer.hasBill = true;
               // A repayment lowered a saved deduction, so Save has to write it back
               if (farmer.advanceDeduction !== advTotal || farmer.cattleFeedDeduction !== cfTotal ||
-                  farmer.other1Deduction !== o1Total || farmer.other2Deduction !== o2Total) {
+                  farmer.other1Deduction !== o1Total || farmer.other2Deduction !== o2Total ||
+                  NEW_DEBT_HEADS.some((head) => farmer[HEAD_FIELDS[head].deduction] !== newTotals[head])) {
                 farmer.modified = true;
               }
             }
@@ -385,44 +448,21 @@ const FarmerDeduction = () => {
         }
       }
 
-      const adjustedData = processedData.map(farmer => {
-        const fieldMap: any = {
-          bonus: { deduction: 'bonusAmount', amount: 'bonusAmount' },
-          fixed: { deduction: 'fixedAmount', amount: 'fixedAmount' },
-          advance: { deduction: 'advanceDeduction', amount: 'advance' },
-          cattleFeed: { deduction: 'cattleFeedDeduction', amount: 'cattleFeedAmount' },
-          other1: { deduction: 'other1Deduction', amount: 'other1Amount' },
-          other2: { deduction: 'other2Deduction', amount: 'other2Amount' }
-        };
+      // The charges come first (bonus per litre, fixed, Seva Shulak; none without milk)
+      processedData.forEach(farmer => {
+        const charges = chargesOf(farmer);
+        farmer.bonusAmount = charges.bonus;
+        farmer.fixedAmount = charges.fixed;
+        farmer.sevaShulakAmount = charges.seva_shulak;
+        farmer.chargeOverflow = charges.overflow;
+      });
 
+      // Without a saved bill, the debts are deducted in the VLC's order out of what
+      // milk + travel commission leaves after the charges.
+      const adjustedData = processedData.map(farmer => {
         if (farmer.hasBill) return farmer;
 
-        const updated = { ...farmer };
-        let remainingBillAmount = farmer.billAmount + (farmer.travelCommissionAmount || 0);
-
-        // Bonus and fixed are already calculated based on date validation
-        let bonusAmount = updated.bonusAmount || 0;
-        let fixedAmount = updated.fixedAmount || 0;
-        remainingBillAmount = remainingBillAmount - bonusAmount - fixedAmount;
-
-        for (const key of priority) {
-          // Skip bonus and fixed as they're already deducted
-          if (key === 'bonus' || key === 'fixed') continue;
-          
-          const field = fieldMap[key];
-          const availableAmount = updated[field.amount];
-          
-          if (availableAmount > 0 && remainingBillAmount > 0) {
-            const deductAmount = Math.min(availableAmount, remainingBillAmount);
-            updated[field.deduction] = deductAmount;
-            remainingBillAmount -= deductAmount;
-          } else {
-            updated[field.deduction] = 0;
-          }
-        }
-        
-        updated.modified = true;
-        return updated;
+        return { ...farmer, ...allocatedDeductions(farmer, priority), modified: true };
       });
 
       setFarmerData(adjustedData);
@@ -441,34 +481,17 @@ const FarmerDeduction = () => {
     
     setFarmerData(prev => prev.map(farmer => {
       if (farmer.farmer_id === farmerId) {
-        const bonusAmount = farmer.bonusAmount || 0;
-        const fixedAmount = farmer.fixedAmount || 0;
-        const otherDeductions = 
-          bonusAmount +
-          fixedAmount +
-          (field !== 'advanceDeduction' ? farmer.advanceDeduction : 0) + 
-          (field !== 'cattleFeedDeduction' ? farmer.cattleFeedDeduction : 0) + 
-          (field !== 'other1Deduction' ? farmer.other1Deduction : 0) + 
-          (field !== 'other2Deduction' ? farmer.other2Deduction : 0);
-        
-        const maxAllowed = farmer.billAmount + (farmer.travelCommissionAmount || 0) - otherDeductions;
+        // Milk + travel commission, less the charges and the other debts deducted
+        const maxAllowed = maxDeductionFor(farmer, field);
 
         if (numValue > maxAllowed) {
-          const correctedValue = Math.max(0, maxAllowed);
+          const correctedValue = maxAllowed;
           toast.warning(t("value_auto_corrected_to", "Value auto-corrected to ") + `${correctedValue.toFixed(2)}` + t("total_deductions_cannot_exceed", ". Total deductions cannot exceed bill amount + travel commission."));
           numValue = correctedValue;
         }
-        
-        const updatedFarmer = { ...farmer, [field]: numValue };
-        const totalDeductions = 
-          bonusAmount +
-          fixedAmount +
-          updatedFarmer.advanceDeduction + 
-          updatedFarmer.cattleFeedDeduction + 
-          updatedFarmer.other1Deduction + 
-          updatedFarmer.other2Deduction;
-        
-        return { ...updatedFarmer, modified: true };
+        if (numValue < 0) numValue = 0;
+
+        return { ...farmer, [field]: numValue, modified: true };
       }
       return farmer;
     }));
@@ -478,15 +501,7 @@ const FarmerDeduction = () => {
     const newPriority = [...priority];
     const swapIndex = direction === 'up' ? index - 1 : index + 1;
     [newPriority[index], newPriority[swapIndex]] = [newPriority[swapIndex], newPriority[index]];
-    setPriority(newPriority);
-    
-    try {
-      await webUserApi.updatePriority(parseInt(userData.id!), newPriority);
-      toast.success(t("priority_updated", "Priority updated"));
-    } catch (error) {
-      console.error('❌ [API ERROR] updatePriority:', error);
-      toast.error(t("failed_to_update_priority", "Failed to update priority"));
-    }
+    await savePriority(newPriority);
   };
 
   const handleDragStart = (e: React.DragEvent, index: number) => {
@@ -508,15 +523,7 @@ const FarmerDeduction = () => {
     const newPriority = [...priority];
     const [removed] = newPriority.splice(dragIndex, 1);
     newPriority.splice(dropIndex, 0, removed);
-    setPriority(newPriority);
-    
-    try {
-      await webUserApi.updatePriority(parseInt(userData.id!), newPriority);
-      toast.success(t("priority_updated", "Priority updated"));
-    } catch (error) {
-      console.error('❌ [API ERROR] updatePriority:', error);
-      toast.error(t("failed_to_update_priority", "Failed to update priority"));
-    }
+    await savePriority(newPriority);
   };
 
   const handleClearAdvanceDeductions = () => {
@@ -546,30 +553,17 @@ const FarmerDeduction = () => {
 
       for (const farmer of modifiedFarmers) {
         try {
-          const bonusAmount = farmer.bonusRate || 0;
-          const fixedAmount = farmer.fixedAmount || 0;
-          const travelCommissionAmount = farmer.travelCommissionAmount || 0;
-          const totalDeductions = bonusAmount + fixedAmount + farmer.advanceDeduction + farmer.cattleFeedDeduction + farmer.other1Deduction + farmer.other2Deduction;
-          const netPayable = farmer.billAmount - totalDeductions + travelCommissionAmount;
-          
+          // The figures (bonus = litres x rate; it used to send the per-litre rate as the amount)
+          const figures = billSaveFigures(farmer);
+          const bonusAmount = figures.bonus_amount;
+          const fixedAmount = figures.fixed_amount;
+
           const billData = {
             farmer_id: farmer.farmer_id,
             dairy_id: parseInt(vlcName),
             period_start: format(startDate, "yyyy-MM-dd"),
             period_end: format(endDate, "yyyy-MM-dd"),
-            milk_total: farmer.billAmount,
-            advance_total: farmer.advanceDeduction,
-            cattlefeed_total: farmer.cattleFeedDeduction,
-            other1_total: farmer.other1Deduction,
-            other2_total: farmer.other2Deduction,
-            received_total: farmer.receivedAmount,
-            net_payable: netPayable,
-            // Already inside net_payable — stored so the bill PDF prints it without adding it again
-            travel_commission: travelCommissionAmount,
-            advance_remaining: farmer.advance - farmer.advanceDeduction,
-            cattlefeed_remaining: farmer.cattleFeedAmount - farmer.cattleFeedDeduction,
-            other1_remaining: farmer.other1Amount - farmer.other1Deduction,
-            other2_remaining: farmer.other2Amount - farmer.other2Deduction
+            ...figures,
           };
 
           await deductionApi.updateFarmerBillWeb(billData);
@@ -675,12 +669,7 @@ const FarmerDeduction = () => {
                         >
                           <div className="flex items-center gap-2">
                             <GripVertical className="h-4 w-4 text-gray-400" />
-                            <span className="capitalize">
-                              {item === 'cattleFeed' ? t("cattle_feed", "Cattle Feed") : 
-                               item === 'bonus' ? t("bonus", "Bonus") :
-                               item === 'fixed' ? t("fixed", "Fixed") :
-                               item}
-                            </span>
+                            <span className="capitalize">{priorityLabel(item)}</span>
                           </div>
                           <div className="flex gap-2">
                             <Button
@@ -784,8 +773,10 @@ const FarmerDeduction = () => {
           className="p-4 w-[75%]"
           data={{
             totalBillAmount: farmerData.reduce((sum, farmer) => sum + farmer.billAmount, 0),
-            totalDeductions: farmerData.reduce((sum, farmer) => sum + (farmer.bonusAmount || 0) + (farmer.fixedAmount || 0) + farmer.advance + farmer.cattleFeedAmount + farmer.other1Amount + farmer.other2Amount, 0),
-            totalFinalAmount: Math.max(0, farmerData.reduce((sum, farmer) => sum + farmer.finalAmount, 0)),
+            totalDeductions: farmerData.reduce((sum, farmer) =>
+              sum + chargesOf(farmer).total +
+              DEBT_HEADS.reduce((owed, head) => owed + num(farmer[HEAD_FIELDS[head].owed]), 0), 0),
+            totalFinalAmount: farmerData.reduce((sum, farmer) => sum + finalAmountOf(farmer), 0),
             remainingBalance: farmerData.reduce((sum, farmer) => sum + farmer.previousRemaining, 0)
           }}
         />
@@ -814,6 +805,9 @@ const FarmerDeduction = () => {
                           <TableHead className="font-semibold text-slate-700">{t("cattle_feed", "Cattle Feed")}</TableHead>
                           <TableHead className="font-semibold text-slate-700">{t("other_1", "Other 1")}</TableHead>
                           <TableHead className="font-semibold text-slate-700">{t("other_2", "Other 2")}</TableHead>
+                          {previousNewHeads().map((head) => (
+                            <TableHead key={head} className="font-semibold text-slate-700">{newHeadLabel(head)}</TableHead>
+                          ))}
                           <TableHead className="font-semibold text-slate-700 text-right">{t("total", "Total")}</TableHead>
                         </TableRow>
                       </TableHeader>
@@ -833,6 +827,11 @@ const FarmerDeduction = () => {
                             <TableCell className="text-rose-600 font-medium">
                               {farmer.previousBillDetails?.other2 > 0 ? `₹${farmer.previousBillDetails.other2.toFixed(2)}` : '-'}
                             </TableCell>
+                            {previousNewHeads().map((head) => (
+                              <TableCell key={head} className="text-rose-600 font-medium">
+                                {num(farmer.previousBillDetails?.[head]) > 0 ? `₹${num(farmer.previousBillDetails[head]).toFixed(2)}` : '-'}
+                              </TableCell>
+                            ))}
                             <TableCell className="font-bold text-rose-600 text-right">
                               ₹{farmer.previousRemaining.toFixed(2)}
                             </TableCell>
@@ -840,7 +839,7 @@ const FarmerDeduction = () => {
                         ))}
                         {farmerData.filter(f => f.previousRemaining > 0).length === 0 && (
                           <TableRow>
-                            <TableCell colSpan={6} className="text-center text-gray-500 py-8">
+                            <TableCell colSpan={6 + previousNewHeads().length} className="text-center text-gray-500 py-8">
                               {t("no_previous_remaining_balances_found", "No previous remaining balances found")}
                             </TableCell>
                           </TableRow>
@@ -930,6 +929,11 @@ const FarmerDeduction = () => {
                       </TableHead>
                     </>
                   )}
+                  {visibleNewHeads().map((head) => (
+                    <TableHead key={`${head}-amt`} colSpan={2} className="font-semibold text-gray-700 px-2 py-2">
+                      {newHeadLabel(head)} Amt / Ded
+                    </TableHead>
+                  ))}
                   <TableHead className="font-semibold text-gray-700 px-2 py-2">
                     Received
                   </TableHead>
@@ -946,6 +950,11 @@ const FarmerDeduction = () => {
                   {shouldShowFixed() && (
                     <TableHead className="font-semibold text-gray-700 bg-red-50 px-2 py-2">
                       Fixed
+                    </TableHead>
+                  )}
+                  {shouldShowSeva() && (
+                    <TableHead className="font-semibold text-gray-700 bg-red-50 px-2 py-2">
+                      {headLabel(billHeads, "seva_shulak", i18n.language)}
                     </TableHead>
                   )}
                   <TableHead className="font-semibold text-gray-700 px-2 py-2">
@@ -1032,6 +1041,25 @@ const FarmerDeduction = () => {
                         </TableCell>
                       </>
                     )}
+                    {visibleNewHeads().map((head) => {
+                      const f = HEAD_FIELDS[head];
+                      return (
+                        <Fragment key={head}>
+                          <TableCell className="text-gray-700 px-2 py-2 text-xs">
+                            ₹{num(farmer[f.owed]).toFixed(2)}
+                          </TableCell>
+                          <TableCell className="px-2 py-2">
+                            <Input
+                              type="number"
+                              value={num(farmer[f.deduction])}
+                              onChange={(e) => handleDeductionChange(farmer.farmer_id, f.deduction, e.target.value)}
+                              className="w-20 h-8 text-red-600 text-xs"
+                              disabled={isBillFinalized}
+                            />
+                          </TableCell>
+                        </Fragment>
+                      );
+                    })}
                     <TableCell className="text-green-600 px-2 py-2 text-xs">
                       ₹{farmer.receivedAmount.toFixed(2)}
                     </TableCell>
@@ -1061,17 +1089,13 @@ const FarmerDeduction = () => {
                         {farmer.fixedAmount > 0 ? `₹${farmer.fixedAmount.toFixed(2)}` : '-'}
                       </TableCell>
                     )}
+                    {shouldShowSeva() && (
+                      <TableCell className="text-red-600 bg-red-50 px-2 py-2 text-xs">
+                        {num(farmer.sevaShulakAmount) > 0 ? `₹${num(farmer.sevaShulakAmount).toFixed(2)}` : '-'}
+                      </TableCell>
+                    )}
                     <TableCell className="text-green-600 font-semibold px-2 py-2 text-xs">
-                      ₹{(
-                        farmer.billAmount -
-                        (farmer.bonusAmount || 0) -
-                        (farmer.fixedAmount || 0) -
-                        farmer.advanceDeduction -
-                        farmer.cattleFeedDeduction -
-                        farmer.other1Deduction -
-                        farmer.other2Deduction +
-                        (farmer.travelCommissionAmount || 0)
-                      ).toFixed(2)}
+                      ₹{finalAmountOf(farmer).toFixed(2)}
                     </TableCell>
                   </TableRow>
                 ))}

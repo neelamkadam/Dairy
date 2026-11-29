@@ -5,8 +5,62 @@ import { bonusApi } from "@/services/bonusApi";
 import { vlcCommissionApi } from "@/services/vlcCommissionApi";
 import { buildCommissionLookup, computeTravelCommission } from "@/utils/travelCommission";
 import { normalizeFarmerId } from "@/utils/farmerIdUtils";
+import {
+  DEBT_HEADS,
+  NEW_DEBT_HEADS,
+  parseBillHeadConfig,
+  rememberBillHeadConfig,
+  bonusEntryForBill,
+  billCharges,
+  netPayableOf,
+  round2,
+  type BillHeadConfig,
+  type DebtHead,
+} from "@/utils/billHeads";
+import { allocateByPriority, type DebtAmounts } from "@/utils/billAllocation";
 
 // One VLC's bill for one period, as Generate Bill fetches, shows and saves it.
+
+/**
+ * The fields a farmer row uses for each debt head. The four built-in heads keep the
+ * names this page always used; the three new ones follow the same pattern.
+ *   owed           what the farmer owes on it this bill (previous remaining + taken - received)
+ *   deduction      what this bill deducts
+ *   billRemaining  the saved bill's remaining
+ *   display        remaining after this bill, shown and saved
+ *   received       repaid during the cycle
+ *   summary        its key in the bill summary's deductions / received
+ */
+export interface HeadFields {
+  owed: string;
+  deduction: string;
+  billRemaining: string;
+  display: string;
+  received: string;
+  summary: string;
+}
+
+export const HEAD_FIELDS: Record<DebtHead, HeadFields> = {
+  advance: { owed: "advance", deduction: "advanceDeduction", billRemaining: "advance_remaining", display: "advance_remaining_display", received: "receivedAdvance", summary: "advance" },
+  cattlefeed: { owed: "cattleFeedAmount", deduction: "cattleFeedDeduction", billRemaining: "cattlefeed_remaining", display: "cattlefeed_remaining_display", received: "receivedCattleFeed", summary: "cattle_feed" },
+  other1: { owed: "other1Amount", deduction: "other1Deduction", billRemaining: "other1_remaining", display: "other1_remaining_display", received: "receivedOther1", summary: "other1" },
+  other2: { owed: "other2Amount", deduction: "other2Deduction", billRemaining: "other2_remaining", display: "other2_remaining_display", received: "receivedOther2", summary: "other2" },
+  other3: { owed: "other3Amount", deduction: "other3Deduction", billRemaining: "other3_remaining", display: "other3_remaining_display", received: "receivedOther3", summary: "other3" },
+  awshad: { owed: "awshadAmount", deduction: "awshadDeduction", billRemaining: "awshad_remaining", display: "awshad_remaining_display", received: "receivedAwshad", summary: "awshad" },
+  pashu_vima: { owed: "pashuVimaAmount", deduction: "pashuVimaDeduction", billRemaining: "pashu_vima_remaining", display: "pashu_vima_remaining_display", received: "receivedPashuVima", summary: "pashu_vima" },
+};
+
+const num = (v: unknown) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+
+/** The charges a saved bill recorded (bonus_amount / fixed_amount / seva_shulak_amount), or null for older bills. */
+const storedCharges = (bill: any) => {
+  const has = (c: string) => bill?.[c] !== undefined && bill?.[c] !== null && bill?.[c] !== "";
+  if (!has("bonus_amount") && !has("fixed_amount") && !has("seva_shulak_amount")) return null;
+  return { bonus: num(bill.bonus_amount), fixed: num(bill.fixed_amount), seva_shulak: num(bill.seva_shulak_amount) };
+};
 
 export interface BillPeriod {
   from: Date;
@@ -115,10 +169,10 @@ export const previousBillCycle = (currentStartDate: Date, cycleDays: number): Bi
 // Repayments taken on the Payment screen reduce what a farmer still owes, including debt
 // carried forward from earlier bills. Expects the debts to already hold that carry-forward.
 export const applyReceivedToDebts = (farmer: any) => {
-  farmer.advance = Math.max(0, farmer.advance - farmer.receivedAdvance);
-  farmer.cattleFeedAmount = Math.max(0, farmer.cattleFeedAmount - farmer.receivedCattleFeed);
-  farmer.other1Amount = Math.max(0, farmer.other1Amount - farmer.receivedOther1);
-  farmer.other2Amount = Math.max(0, farmer.other2Amount - farmer.receivedOther2);
+  for (const head of DEBT_HEADS) {
+    const f = HEAD_FIELDS[head];
+    farmer[f.owed] = Math.max(0, num(farmer[f.owed]) - num(farmer[f.received]));
+  }
 };
 
 // A saved, unfinalized bill may have been saved before a repayment came in.
@@ -128,6 +182,9 @@ export const savedDeductionAfterReceived = (saved: number, owed: number, receive
 // The farmers' bill rows for the period, and whether its bills are already finalized.
 export const loadVlcBill = async (dairyId: number, startDate: Date, endDate: Date) => {
   const { data } = await deductionApi.getAllFarmersBalance(dairyId, ymd(startDate), ymd(endDate));
+
+  // The VLC's bill heads (Other3 / Awshad / Pashu Vima / Seva Shulak) and deduction order
+  const billHeads: BillHeadConfig = rememberBillHeadConfig(dairyId, data?.bill_heads);
 
   // Process the nested data structure
   const farmerMap = new Map();
@@ -151,6 +208,13 @@ export const loadVlcBill = async (dairyId: number, startDate: Date, endDate: Dat
         existing.receivedCattleFeed += farmer.received?.cattle_feed || 0;
         existing.receivedOther1 += farmer.received?.other1 || 0;
         existing.receivedOther2 += farmer.received?.other2 || 0;
+        for (const head of NEW_DEBT_HEADS) {
+          const f = HEAD_FIELDS[head];
+          existing[f.owed] += num(farmer.deductions?.[f.summary]);
+          existing[f.received] += num(farmer.received?.[f.summary]);
+        }
+        if (!existing.sevaShulakInfo && farmer.seva_shulak_info) existing.sevaShulakInfo = farmer.seva_shulak_info;
+        if (!existing.from_bills && farmer.from_bills) existing.from_bills = farmer.from_bills;
       } else {
         farmerMap.set(farmerId, {
           farmer_id: farmerId,
@@ -184,6 +248,19 @@ export const loadVlcBill = async (dairyId: number, startDate: Date, endDate: Dat
           cattlefeed_remaining: 0,
           other1_remaining: 0,
           other2_remaining: 0,
+          // Other3 / Awshad / Pashu Vima: owed = this cycle's + the previous bill's remaining
+          ...Object.fromEntries(NEW_DEBT_HEADS.flatMap((head) => {
+            const f = HEAD_FIELDS[head];
+            return [
+              [f.owed, num(farmer.deductions?.[f.summary]) + num(farmer.previous_bill?.[`${head}_remaining`])],
+              [f.deduction, 0],
+              [f.received, num(farmer.received?.[f.summary])],
+              [f.billRemaining, 0],
+            ];
+          })),
+          sevaShulakInfo: farmer.seva_shulak_info || null,
+          sevaShulakAmount: 0,
+          chargeOverflow: 0,
         });
       }
     });
@@ -199,14 +276,9 @@ export const loadVlcBill = async (dairyId: number, startDate: Date, endDate: Dat
     end_date: ymd(endDate),
   });
 
-  // Create bonus/fixed map by farmer (get latest entry - highest ID)
-  const bonusByFarmer = new Map();
-  (bonusResponse.data.data || []).forEach((bonus: any) => {
-    const existing = bonusByFarmer.get(bonus.farmer_id);
-    if (!existing || bonus.id > existing.id) {
-      bonusByFarmer.set(bonus.farmer_id, bonus);
-    }
-  });
+  // The bill uses the farmer's newest bonus entry (highest id) whose effective_from is
+  // on or before the bill's last day -- the same rule as the app and the server.
+  const bonusEntries: any[] = bonusResponse.data.data || [];
 
   // Fetch bill details like FarmerDeduction page
   if (processedData.length > 0) {
@@ -253,8 +325,16 @@ export const loadVlcBill = async (dairyId: number, startDate: Date, endDate: Dat
         farmer.other1_remaining = o1Remaining;
         farmer.other2_remaining = o2Remaining;
 
+        // Other3 / Awshad / Pashu Vima on the saved bill
+        const newTotals: Record<string, number> = {};
+        for (const head of NEW_DEBT_HEADS) {
+          newTotals[head] = num(billDetail[`${head}_total`]);
+          farmer[HEAD_FIELDS[head].billRemaining] = num(billDetail[`${head}_remaining`]);
+        }
+        const newHeadOnBill = NEW_DEBT_HEADS.some((h) => newTotals[h] > 0 || farmer[HEAD_FIELDS[h].billRemaining] > 0);
+
         const hasData = advTotal > 0 || advRemaining > 0 || cfTotal > 0 || cfRemaining > 0 ||
-                       o1Total > 0 || o1Remaining > 0 || o2Total > 0 || o2Remaining > 0;
+                       o1Total > 0 || o1Remaining > 0 || o2Total > 0 || o2Remaining > 0 || newHeadOnBill;
 
         if (hasData) {
           // Keep aggregated *Amount fields — they include new deductions added after the last save.
@@ -263,30 +343,20 @@ export const loadVlcBill = async (dairyId: number, startDate: Date, endDate: Dat
           farmer.cattleFeedDeduction = isFarmerFinalized ? cfTotal : savedDeductionAfterReceived(cfTotal, farmer.cattleFeedAmount, farmer.receivedCattleFeed);
           farmer.other1Deduction = isFarmerFinalized ? o1Total : savedDeductionAfterReceived(o1Total, farmer.other1Amount, farmer.receivedOther1);
           farmer.other2Deduction = isFarmerFinalized ? o2Total : savedDeductionAfterReceived(o2Total, farmer.other2Amount, farmer.receivedOther2);
+          for (const head of NEW_DEBT_HEADS) {
+            const f = HEAD_FIELDS[head];
+            farmer[f.deduction] = isFarmerFinalized ? newTotals[head] : savedDeductionAfterReceived(newTotals[head], farmer[f.owed], farmer[f.received]);
+          }
           farmer.hasBill = true;
         }
+        farmer.savedCharges = storedCharges(billDetail);
       }
 
-      // Apply bonus/fixed deductions
-      const bonusEntry = bonusByFarmer.get(farmer.farmer_id);
-      if (bonusEntry) {
-        // Check if period end date is greater than effective_from date
-        const periodEndDate = endDate;
-        const effectiveDate = bonusEntry.effective_from ? new Date(bonusEntry.effective_from) : null;
-        const shouldApplyBonusFixed = effectiveDate && periodEndDate && periodEndDate > effectiveDate;
-
-        if (shouldApplyBonusFixed) {
-          farmer.bonusRate = parseFloat(bonusEntry.bonus_deduction || 0);
-          farmer.bonusAmount = farmer.quantity * farmer.bonusRate;
-          farmer.fixedAmount = parseFloat(bonusEntry.fixed_deduction || 0);
-          farmer.effectiveFrom = bonusEntry.effective_from;
-        } else {
-          farmer.bonusRate = 0;
-          farmer.bonusAmount = 0;
-          farmer.fixedAmount = 0;
-          farmer.effectiveFrom = bonusEntry.effective_from;
-        }
-      }
+      // Bonus / fixed from the farmer's newest entry in effect by the bill's last day
+      const bonusEntry = bonusEntryForBill(bonusEntries, farmer.farmer_id, ymd(endDate));
+      farmer.bonusRate = bonusEntry ? num(bonusEntry.bonus_deduction) : 0;
+      farmer.bonusFixedRate = bonusEntry ? num(bonusEntry.fixed_deduction) : 0;
+      farmer.effectiveFrom = bonusEntry?.effective_from ?? null;
     });
   }
 
@@ -310,116 +380,114 @@ export const loadVlcBill = async (dairyId: number, startDate: Date, endDate: Dat
     }
   }
 
-  // Apply priority-based adjustment with bonus/fixed first
-  const farmers = processedData.map(farmer => {
-    // If bills are finalized for this period, just display saved values
-    if (isBillFinalized && farmer.hasBill) {
-      const totalBonusFixed = farmer.bonusAmount + farmer.fixedAmount;
-      const travelComm = farmer.travelCommissionAmount || 0;
-      const netPayableBeforeBonusFixed = farmer.milk_total - (farmer.advanceDeduction + farmer.cattleFeedDeduction + farmer.other1Deduction + farmer.other2Deduction);
-      const finalAmount = netPayableBeforeBonusFixed - totalBonusFixed + travelComm;
+  const farmers = processedData.map((farmer) => computeFarmerBill(farmer, billHeads, isBillFinalized));
 
-      return {
-        ...farmer,
-        advance_remaining_display: farmer.advance_remaining,
-        cattlefeed_remaining_display: farmer.cattlefeed_remaining,
-        other1_remaining_display: farmer.other1_remaining,
-        other2_remaining_display: farmer.other2_remaining,
-        totalRemaining: farmer.advance_remaining + farmer.cattlefeed_remaining + farmer.other1_remaining + farmer.other2_remaining,
-        netPayableBeforeBonusFixed: netPayableBeforeBonusFixed,
-        finalAmount: finalAmount,
-      };
+  return { farmers, isBillFinalized, billHeads };
+};
+
+/**
+ * One farmer's bill from the row loadVlcBill built: the charges first (bonus per
+ * litre, fixed and Seva Shulak -- none without milk), then the debts in the VLC's
+ * priority order out of what milk + travel commission leaves. Net payable never
+ * goes below 0; charges the milk could not cover go into advance remaining.
+ * A finalized bill shows what it was saved with.
+ */
+export const computeFarmerBill = (farmer: any, billHeads: BillHeadConfig | null, isBillFinalized: boolean) => {
+  const config = billHeads || parseBillHeadConfig(null);
+  const travel = num(farmer.travelCommissionAmount);
+  const milk = num(farmer.milk_total);
+  const finalized = isBillFinalized && farmer.hasBill;
+
+  // A finalized bill prints the charges it recorded; anything else works them out now.
+  const stored = finalized ? (farmer.savedCharges || storedCharges(farmer.from_bills)) : null;
+  const charges = stored
+    ? {
+        bonus: stored.bonus,
+        fixed: stored.fixed,
+        seva_shulak: stored.seva_shulak,
+        total: round2(stored.bonus + stored.fixed + stored.seva_shulak),
+        overflow: round2(Math.max(0, stored.bonus + stored.fixed + stored.seva_shulak - (milk + travel))),
+        availableForDebts: round2(Math.max(0, milk + travel - stored.bonus - stored.fixed - stored.seva_shulak)),
+      }
+    : billCharges({
+        milkTotal: milk,
+        litres: num(farmer.quantity),
+        bonusRate: farmer.bonusRate,
+        fixedAmount: farmer.bonusFixedRate,
+        sevaShulak: farmer.sevaShulakInfo?.amount,
+        travelCommission: travel,
+      });
+
+  const charged = {
+    bonusAmount: charges.bonus,
+    fixedAmount: charges.fixed,
+    sevaShulakAmount: charges.seva_shulak,
+    chargeOverflow: charges.overflow,
+  };
+
+  // If bills are finalized for this period, just display saved values
+  if (finalized) {
+    const displays: Record<string, number> = {};
+    let deducted = 0;
+    let totalRemaining = 0;
+    for (const head of DEBT_HEADS) {
+      const f = HEAD_FIELDS[head];
+      displays[f.display] = num(farmer[f.billRemaining]);
+      deducted += num(farmer[f.deduction]);
+      totalRemaining += displays[f.display];
     }
-
-    const totalBonusFixed = farmer.bonusAmount + farmer.fixedAmount;
-    const remainingAfterBonusFixed = farmer.milk_total + (farmer.travelCommissionAmount || 0) - totalBonusFixed;
-
-    // Original deduction amounts
-    // If hasBill is true, use *Deduction fields (current bill totals)
-    // If hasBill is false, use *Amount fields (current period balance)
-    const originalAdvance = farmer.hasBill ? farmer.advanceDeduction : (farmer.advance || 0);
-    const originalCattleFeed = farmer.hasBill ? farmer.cattleFeedDeduction : (farmer.cattleFeedAmount || 0);
-    const originalOther1 = farmer.hasBill ? farmer.other1Deduction : (farmer.other1Amount || 0);
-    const originalOther2 = farmer.hasBill ? farmer.other2Deduction : (farmer.other2Amount || 0);
-
-    const totalDeductions = originalAdvance + originalCattleFeed + originalOther1 + originalOther2;
-
-    let finalAdvance = originalAdvance;
-    let finalCattleFeed = originalCattleFeed;
-    let finalOther1 = originalOther1;
-    let finalOther2 = originalOther2;
-
-    // Apply priority adjustment if remaining after bonus/fixed is less than total deductions
-    if (remainingAfterBonusFixed < totalDeductions) {
-      let remaining = Math.max(0, remainingAfterBonusFixed);
-
-      // Priority order: Advance → Cattle Feed → Other1 → Other2
-      finalAdvance = Math.min(originalAdvance, remaining);
-      remaining = Math.max(0, remaining - finalAdvance);
-
-      finalCattleFeed = Math.min(originalCattleFeed, remaining);
-      remaining = Math.max(0, remaining - finalCattleFeed);
-
-      finalOther1 = Math.min(originalOther1, remaining);
-      remaining = Math.max(0, remaining - finalOther1);
-
-      finalOther2 = Math.min(originalOther2, remaining);
-    }
-
-    // Calculate remaining amounts for next cycle
-    const currentAdvanceRemaining = originalAdvance - finalAdvance;
-    const currentCattleFeedRemaining = originalCattleFeed - finalCattleFeed;
-    const currentOther1Remaining = originalOther1 - finalOther1;
-    const currentOther2Remaining = originalOther2 - finalOther2;
-
-    // Total remaining calculation:
-    // If hasBill = true: Remaining values from bill details are ALREADY calculated total
-    // If hasBill = false: Need to add previous remaining (from balance API) + current cycle remaining
-    let totalAdvanceRemaining, totalCattleFeedRemaining, totalOther1Remaining, totalOther2Remaining;
-
-    if (farmer.hasBill) {
-      // Bills exist - the saved remaining values already include everything
-      // Just use the base remaining + current cycle that couldn't be deducted
-      const prevAdvanceFromBill = farmer.advance - farmer.advanceDeduction; // Previous remaining
-      const prevCattleFeedFromBill = farmer.cattleFeedAmount - farmer.cattleFeedDeduction;
-      const prevOther1FromBill = farmer.other1Amount - farmer.other1Deduction;
-      const prevOther2FromBill = farmer.other2Amount - farmer.other2Deduction;
-
-      totalAdvanceRemaining = prevAdvanceFromBill + currentAdvanceRemaining;
-      totalCattleFeedRemaining = prevCattleFeedFromBill + currentCattleFeedRemaining;
-      totalOther1Remaining = prevOther1FromBill + currentOther1Remaining;
-      totalOther2Remaining = prevOther2FromBill + currentOther2Remaining;
-    } else {
-      // No bills yet - calculate from balance data
-      totalAdvanceRemaining = (farmer.advance_remaining || 0) + currentAdvanceRemaining;
-      totalCattleFeedRemaining = (farmer.cattlefeed_remaining || 0) + currentCattleFeedRemaining;
-      totalOther1Remaining = (farmer.other1_remaining || 0) + currentOther1Remaining;
-      totalOther2Remaining = (farmer.other2_remaining || 0) + currentOther2Remaining;
-    }
-
-    // Calculate net payable before bonus/fixed
-    const netPayableBeforeBonusFixed = farmer.milk_total - (finalAdvance + finalCattleFeed + finalOther1 + finalOther2);
-
-    // Final amount = net payable before bonus/fixed - total bonus/fixed + travel commission
-    const finalAmount = netPayableBeforeBonusFixed - totalBonusFixed + (farmer.travelCommissionAmount || 0);
-
+    const netPayableBeforeBonusFixed = round2(milk - deducted);
     return {
       ...farmer,
-      advanceDeduction: finalAdvance,
-      cattleFeedDeduction: finalCattleFeed,
-      other1Deduction: finalOther1,
-      other2Deduction: finalOther2,
-      advance_remaining_display: totalAdvanceRemaining,
-      cattlefeed_remaining_display: totalCattleFeedRemaining,
-      other1_remaining_display: totalOther1Remaining,
-      other2_remaining_display: totalOther2Remaining,
-      totalRemaining: totalAdvanceRemaining + totalCattleFeedRemaining + totalOther1Remaining + totalOther2Remaining,
-      netPayableBeforeBonusFixed: netPayableBeforeBonusFixed,
-      finalAmount: finalAmount,
+      ...charged,
+      ...displays,
+      totalRemaining: round2(totalRemaining),
+      netPayableBeforeBonusFixed,
+      finalAmount: netPayableOf(milk, travel, charges.total, deducted),
     };
-  });
+  }
 
-  return { farmers, isBillFinalized };
+  // Original deduction amounts
+  // If hasBill is true, use *Deduction fields (current bill totals)
+  // If hasBill is false, use *Amount fields (current period balance)
+  const original: DebtAmounts = {};
+  for (const head of DEBT_HEADS) {
+    const f = HEAD_FIELDS[head];
+    original[head] = farmer.hasBill ? num(farmer[f.deduction]) : num(farmer[f.owed]);
+  }
+
+  // Share out what is left after the charges, in the VLC's order
+  const final = allocateByPriority(original, charges.availableForDebts, config.priority);
+
+  const out: Record<string, number> = {};
+  let deducted = 0;
+  let totalRemaining = 0;
+  for (const head of DEBT_HEADS) {
+    const f = HEAD_FIELDS[head];
+    const finalAmount = num(final[head]);
+    const currentRemaining = num(original[head]) - finalAmount;
+    // If hasBill = true: what the saved bill left over (owed - its deduction) + what this pass
+    // could not deduct. If hasBill = false: previous remaining is already inside the owed amount.
+    const remaining = farmer.hasBill
+      ? num(farmer[f.owed]) - num(farmer[f.deduction]) + currentRemaining
+      : num(farmer[f.billRemaining]) + currentRemaining;
+    out[f.deduction] = finalAmount;
+    out[f.display] = round2(remaining + (head === "advance" ? charges.overflow : 0));
+    deducted += finalAmount;
+    totalRemaining += out[f.display];
+  }
+
+  const netPayableBeforeBonusFixed = round2(milk - deducted);
+
+  return {
+    ...farmer,
+    ...charged,
+    ...out,
+    totalRemaining: round2(totalRemaining),
+    netPayableBeforeBonusFixed,
+    // milk + travel commission - charges - debts, never below 0
+    finalAmount: netPayableOf(milk, travel, charges.total, deducted),
+  };
 };
 
 // Bills must go out cycle by cycle: false while the previous cycle has collection but no bills.
@@ -471,12 +539,21 @@ export const generateVlcBill = async (dairyId: number, startDate: Date, endDate:
     received_total: farmer.received_total || 0,
     bonus_deduction: farmer.bonusAmount || 0,
     fixed_deduction: farmer.fixedAmount || 0,
+    // The charges as billed, so a reprint shows what was charged
+    bonus_amount: farmer.bonusAmount || 0,
+    fixed_amount: farmer.fixedAmount || 0,
+    seva_shulak_amount: farmer.sevaShulakAmount || 0,
     travel_commission: farmer.travelCommissionAmount || 0,
     net_payable: farmer.finalAmount,
     advance_remaining: farmer.advance_remaining_display || 0,
     cattlefeed_remaining: farmer.cattlefeed_remaining_display || 0,
     other1_remaining: farmer.other1_remaining_display || 0,
     other2_remaining: farmer.other2_remaining_display || 0,
+    // Other3 / Awshad / Pashu Vima
+    ...Object.fromEntries(NEW_DEBT_HEADS.flatMap((head) => [
+      [`${head}_total`, farmer[HEAD_FIELDS[head].deduction] || 0],
+      [`${head}_remaining`, farmer[HEAD_FIELDS[head].display] || 0],
+    ])),
     status: "GENERATED",
     is_finalized: 1,
   }));

@@ -6,7 +6,8 @@ export interface CreatePaymentRequest {
   dairy_id: string;
   farmer_id: string;
   farmer_name: string;
-  payment_type: "Advance" | "Cattle Feed" | "Other1" | "Other2";
+  // The three new heads go as 'other3' / 'awshad' / 'pashu_vima' (how the server stores them)
+  payment_type: "Advance" | "Cattle Feed" | "Other1" | "Other2" | "other3" | "awshad" | "pashu_vima";
   amount_taken: number;
   received: number;
   descriptions?: string;
