@@ -3,7 +3,8 @@
 // the amount printed on it and its per-day breakdown always agree.
 //
 // Entries come from GET /web/billing/vlc-commission?vlcc= (newest effective_from
-// first); only the newest entry for each farmer + milk type is used.
+// first). Keep the history so a bill for an earlier period can use the rate that
+// was effective then, even when a newer rate starts after that period.
 //   - When the farmer or the VLC has a Cow- or Buffalo-specific entry, each milk
 //     type is paid on its own: farmer + type → VLC + type → farmer general →
 //     VLC general.
@@ -19,7 +20,7 @@ export interface CommissionEntry {
   effective_from?: string | null;
 }
 
-export type CommissionLookup = Map<string, CommissionEntry>;
+export type CommissionLookup = Map<string, CommissionEntry[]>;
 
 export interface TravelCommission {
   total: number;
@@ -37,7 +38,9 @@ export const buildCommissionLookup = (records: CommissionEntry[]): CommissionLoo
   const lookup: CommissionLookup = new Map();
   records.forEach((r) => {
     const key = `${r.farmer_id || ""}_${r.milk_type || "null"}`;
-    if (!lookup.has(key)) lookup.set(key, r);
+    const history = lookup.get(key) ?? [];
+    history.push(r);
+    lookup.set(key, history);
   });
   return lookup;
 };
@@ -45,9 +48,29 @@ export const buildCommissionLookup = (records: CommissionEntry[]): CommissionLoo
 const isPerLiter = (entry: CommissionEntry) => entry.type === "Commission";
 const rateOf = (entry: CommissionEntry) => parseFloat(String(entry.amount || "0")) || 0;
 
-const isActive = (entry: CommissionEntry, endDate: Date | null | undefined) => {
-  const effectiveDate = entry.effective_from ? new Date(entry.effective_from) : null;
-  return !(effectiveDate && endDate && endDate <= effectiveDate);
+const calendarDate = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+const effectiveDateOf = (entry: CommissionEntry) => {
+  const date = String(entry.effective_from ?? "").slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "";
+};
+
+const latestEffectiveEntry = (
+  entries: CommissionEntry[] | undefined,
+  periodEnd: string | null
+): CommissionEntry | null => {
+  let latest: CommissionEntry | null = null;
+  let latestDate = "";
+  for (const entry of entries ?? []) {
+    const effectiveDate = effectiveDateOf(entry);
+    if (periodEnd && effectiveDate && effectiveDate > periodEnd) continue;
+    if (!latest || effectiveDate > latestDate) {
+      latest = entry;
+      latestDate = effectiveDate;
+    }
+  }
+  return latest;
 };
 
 export const computeTravelCommission = (
@@ -57,12 +80,14 @@ export const computeTravelCommission = (
   endDate: Date | null | undefined
 ): TravelCommission => {
   const result: TravelCommission = { total: 0, cow: 0, buffalo: 0, fixed: 0, cowEntry: null, buffaloEntry: null };
-  const usable = (entry: CommissionEntry | null, qty: number) =>
-    entry && qty !== 0 && isActive(entry, endDate) ? entry : null;
+  const periodEnd = endDate ? calendarDate(endDate) : null;
+  const usable = (entry: CommissionEntry | null, qty: number) => entry && qty !== 0 ? entry : null;
 
   const typed = (milkType: string) =>
-    lookup.get(`${farmerId}_${milkType}`) ?? lookup.get(`_${milkType}`) ?? null;
-  const generic = lookup.get(`${farmerId}_null`) ?? lookup.get(`_null`) ?? null;
+    latestEffectiveEntry(lookup.get(`${farmerId}_${milkType}`), periodEnd) ??
+    latestEffectiveEntry(lookup.get(`_${milkType}`), periodEnd);
+  const generic = latestEffectiveEntry(lookup.get(`${farmerId}_null`), periodEnd) ??
+    latestEffectiveEntry(lookup.get(`_null`), periodEnd);
   const cowTyped = typed("Cow");
   const buffaloTyped = typed("Buffalo");
 

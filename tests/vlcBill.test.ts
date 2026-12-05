@@ -166,6 +166,20 @@ describe("loadVlcBill: charges", () => {
     expect(f.finalAmount).toBe(925);
   });
 
+  it("uses the historical rate when a newer commission starts after the bill cycle", async () => {
+    setUp({
+      entries: [oneFarmer()],
+      commission: [
+        { farmer_id: null, milk_type: null, type: "Commission", amount: "3", effective_from: "2026-11-21" },
+        { farmer_id: null, milk_type: null, type: "Commission", amount: "2", effective_from: "2026-11-11" },
+      ],
+    });
+
+    const { farmers } = await loadVlcBill(12, new Date(2026, 10, 11), new Date(2026, 10, 20));
+
+    expect(farmers[0].travelCommissionAmount).toBe(50);
+  });
+
   it("a farmer with none of the new heads and no Seva Shulak: as before", async () => {
     setUp({ entries: [oneFarmer({ deductions: { advance: 300, other1: 50 } })] });
     const [f] = (await loadVlcBill(12, START, END)).farmers;
