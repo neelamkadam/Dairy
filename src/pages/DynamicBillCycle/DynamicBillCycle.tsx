@@ -35,9 +35,21 @@ import {
 } from "@/components/ui/dialog";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
+import { NEW_DEBT_HEADS, headLabel, parseBillHeadConfig, type BillHeadConfig } from "@/utils/billHeads";
+import {
+  NEW_HEAD_PAGE_FIELDS,
+  chargeBillFields,
+  dynamicNewHeadStats,
+  newHeadBillFields,
+  newHeadsDeducted,
+  newHeadsOnBill,
+  pageCharges,
+  sevaInfoOf,
+  visiblePageHeads,
+} from "@/utils/billPageHeads";
 
 const DynamicBillCycle = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { branches } = useAppSelector((state) => state.branch);
   // VLC numbers (1, 2, 3 …) for the web user who uses them; "" for everyone else.
   const vlcNo = useVlcNumbering();
@@ -59,6 +71,8 @@ const DynamicBillCycle = () => {
   const [billStatus, setBillStatus] = useState<{[key: string]: boolean}>({});
   const [bonusDeductionInfo, setBonusDeductionInfo] = useState<any>(null);
   const [vlcCommission, setVlcCommission] = useState<any>(null);
+  // The VLC's bill heads (Other3 / Awshad / Pashu Vima, Seva Shulak), from the bill summary
+  const [billHeads, setBillHeads] = useState<BillHeadConfig | null>(null);
   const [globalCycle, setGlobalCycle] = useState<number>(10);
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportFormat, setExportFormat] = useState<'1-per-page' | '2-per-page' | '3-per-page' | 'detailed-horizontal'>('detailed-horizontal');
@@ -273,6 +287,7 @@ const DynamicBillCycle = () => {
       (parseFloat(bd.cattlefeed_total) || 0) !== 0 ||
       (parseFloat(bd.other1_total) || 0) !== 0 ||
       (parseFloat(bd.other2_total) || 0) !== 0 ||
+      newHeadsOnBill(bd) ||
       bd.is_finalized === 1
     ));
 
@@ -363,6 +378,9 @@ const DynamicBillCycle = () => {
     const pay_other1     = hasSavedBill ? parseFloat(bd.other1_remaining     || '0') : o1_sum;
     const pay_other2     = hasSavedBill ? parseFloat(bd.other2_remaining     || '0') : o2_sum;
 
+    // Other3 / Awshad / Pashu Vima, the same way as Other 2
+    const newHeadStats = dynamicNewHeadStats(bd, pb, records, hasSavedBill);
+
     return {
       ...farmer,
       quantity,
@@ -383,6 +401,10 @@ const DynamicBillCycle = () => {
       other2_prev: prev_other2,
       other2_pay: pay_other2,
       other2_total_avail: prev_other2 + pay_other2,
+
+      ...newHeadStats,
+      // The farmer's Seva Shulak for the bill (from the bill summary)
+      sevaInfo: sevaInfoOf(records),
 
       avg_fat,
       avg_snf,
@@ -419,6 +441,7 @@ const DynamicBillCycle = () => {
 
       const data = balanceRes.data;
       setVlcCommission(vlcComm);
+      setBillHeads(data?.bill_heads ? parseBillHeadConfig(data.bill_heads) : null);
 
       // Build bills map: farmer_id → { current_bill, previous_bill, payments, payment_logs }
       const billsMap = new Map<string, { current_bill: any; previous_bill: any; payments: any[]; payment_logs: any }>();
@@ -491,6 +514,8 @@ const DynamicBillCycle = () => {
               cattleFeedDeduction: parseFloat(fb.cattlefeed_total) || 0,
               other1Deduction: parseFloat(fb.other1_total) || 0,
               other2Deduction: parseFloat(fb.other2_total) || 0,
+              // Other3 / Awshad / Pashu Vima as saved on the bill
+              ...Object.fromEntries(NEW_DEBT_HEADS.map((head) => [NEW_HEAD_PAGE_FIELDS[head].deduction, parseFloat(fb[`${head}_total`]) || 0])),
               bill_details: fb,
               current_bill: billInfo?.current_bill || null,
               previous_bill: billInfo?.previous_bill || null,
@@ -506,7 +531,8 @@ const DynamicBillCycle = () => {
               (parseFloat(fb.advance_total) || 0) !== 0 ||
               (parseFloat(fb.cattlefeed_total) || 0) !== 0 ||
               (parseFloat(fb.other1_total) || 0) !== 0 ||
-              (parseFloat(fb.other2_total) || 0) !== 0
+              (parseFloat(fb.other2_total) || 0) !== 0 ||
+              newHeadsOnBill(fb)
             );
           }
           
@@ -642,7 +668,8 @@ const DynamicBillCycle = () => {
   };
 
   const handleDeductionChange = (field: string, value: string) => {
-    const currentFarmer = filteredFarmers[selectedFarmerIndex];
+    // The farmer's worked-out figures (prev / pay / available), which the caps below need
+    const currentFarmer = computeFarmerStats(filteredFarmers[selectedFarmerIndex]);
     if (!currentFarmer) return;
 
     let numValue = field.startsWith('payment') ? value : (parseFloat(value) || 0);
@@ -672,16 +699,27 @@ const DynamicBillCycle = () => {
         toast.warning(`Other 2 deduction cannot exceed ₹${maxValue.toFixed(2)}`);
         numValue = maxValue;
       }
+    } else if (typeof numValue === 'number') {
+      // Other3 / Awshad / Pashu Vima
+      const head = NEW_DEBT_HEADS.find((h) => NEW_HEAD_PAGE_FIELDS[h].deduction === field);
+      if (head) {
+        const maxValue = currentFarmer[`${head}_total_avail`] || 0;
+        if (numValue > maxValue) {
+          toast.warning(`${headLabel(billHeads, head, i18n.language)} deduction cannot exceed ₹${maxValue.toFixed(2)}`);
+          numValue = maxValue;
+        }
+      }
     }
 
     // Validate total deductions don't exceed net payable
     if (typeof numValue === 'number' && field.includes('Deduction')) {
       const tempFarmer = { ...currentFarmer, [field]: numValue };
-      const totalDeductions = tempFarmer.advanceDeduction + tempFarmer.cattleFeedDeduction + tempFarmer.other1Deduction + tempFarmer.other2Deduction;
-      const maxAllowed = tempFarmer.milk_total + tempFarmer.received_total;
+      const totalDeductions = tempFarmer.advanceDeduction + tempFarmer.cattleFeedDeduction + tempFarmer.other1Deduction + tempFarmer.other2Deduction + newHeadsDeducted(tempFarmer);
+      // Milk + received, less the charges the milk covers (Seva Shulak)
+      const maxAllowed = tempFarmer.milk_total + tempFarmer.received_total - chargesFor(tempFarmer).applied;
       
       if (totalDeductions > maxAllowed) {
-        const currentDeductions = currentFarmer.advanceDeduction + currentFarmer.cattleFeedDeduction + currentFarmer.other1Deduction + currentFarmer.other2Deduction;
+        const currentDeductions = currentFarmer.advanceDeduction + currentFarmer.cattleFeedDeduction + currentFarmer.other1Deduction + currentFarmer.other2Deduction + newHeadsDeducted(currentFarmer);
         const fieldCurrentValue = currentFarmer[field] || 0;
         const cappedValue = Math.max(0, maxAllowed - (currentDeductions - fieldCurrentValue));
         toast.error(`Total deductions cannot exceed Net Payable (₹${maxAllowed.toFixed(2)}). Value capped to ₹${cappedValue.toFixed(2)}`);
@@ -907,10 +945,14 @@ const DynamicBillCycle = () => {
         other2_total: Number(currentFarmer.other2Deduction.toFixed(2)),
         received_total: Number(currentFarmer.received_total.toFixed(2)),
         net_payable: Number(calculateNetPayable(currentFarmer).toFixed(2)),
-        advance_remaining: Number(Math.max(0, currentFarmer.advance_total_avail - currentFarmer.advanceDeduction).toFixed(2)),
+        // + any charge the milk could not cover
+        advance_remaining: Number((Math.max(0, currentFarmer.advance_total_avail - currentFarmer.advanceDeduction) + chargesFor(currentFarmer).overflow).toFixed(2)),
         cattlefeed_remaining: Number(Math.max(0, currentFarmer.cattlefeed_total_avail - currentFarmer.cattleFeedDeduction).toFixed(2)),
         other1_remaining: Number(Math.max(0, currentFarmer.other1_total_avail - currentFarmer.other1Deduction).toFixed(2)),
-        other2_remaining: Number(Math.max(0, currentFarmer.other2_total_avail - currentFarmer.other2Deduction).toFixed(2))
+        other2_remaining: Number(Math.max(0, currentFarmer.other2_total_avail - currentFarmer.other2Deduction).toFixed(2)),
+        // Other3 / Awshad / Pashu Vima, the charges as billed, and the bill-heads marker
+        ...newHeadBillFields(currentFarmer, (head) => currentFarmer[`${head}_total_avail`] || 0),
+        ...chargeBillFields(chargesFor(currentFarmer)),
       };
 
 
@@ -965,10 +1007,14 @@ const DynamicBillCycle = () => {
         other2_total: Number(currentFarmer.other2Deduction.toFixed(2)),
         received_total: Number(currentFarmer.received_total.toFixed(2)),
         net_payable: Number(calculateNetPayable(currentFarmer).toFixed(2)),
-        advance_remaining: Number(Math.max(0, currentFarmer.advance_total_avail - currentFarmer.advanceDeduction).toFixed(2)),
+        // + any charge the milk could not cover
+        advance_remaining: Number((Math.max(0, currentFarmer.advance_total_avail - currentFarmer.advanceDeduction) + chargesFor(currentFarmer).overflow).toFixed(2)),
         cattlefeed_remaining: Number(Math.max(0, currentFarmer.cattlefeed_total_avail - currentFarmer.cattleFeedDeduction).toFixed(2)),
         other1_remaining: Number(Math.max(0, currentFarmer.other1_total_avail - currentFarmer.other1Deduction).toFixed(2)),
-        other2_remaining: Number(Math.max(0, currentFarmer.other2_total_avail - currentFarmer.other2Deduction).toFixed(2))
+        other2_remaining: Number(Math.max(0, currentFarmer.other2_total_avail - currentFarmer.other2Deduction).toFixed(2)),
+        // Other3 / Awshad / Pashu Vima, the charges as billed, and the bill-heads marker
+        ...newHeadBillFields(currentFarmer, (head) => currentFarmer[`${head}_total_avail`] || 0),
+        ...chargeBillFields(chargesFor(currentFarmer)),
       };
 
       await deductionApi.updateFarmerBillWeb(billData);
@@ -1007,6 +1053,20 @@ const DynamicBillCycle = () => {
     }
   };
 
+  // The charges this page takes: its bonus / fixed (worked out as it always was) and
+  // Seva Shulak; none without milk. What the milk cannot cover goes into advance remaining.
+  const chargesFor = (farmer: any) => {
+    // Safety check for bonusDeductionInfo
+    const bonusRate = bonusDeductionInfo?.bonus_deduction || 0;
+    const fixedAmount = bonusDeductionInfo?.fixed_deduction || 0;
+    return pageCharges({
+      milkTotal: farmer?.milk_total,
+      bonus: bonusRate * (farmer?.quantity || 0),
+      fixed: fixedAmount,
+      sevaShulak: farmer?.sevaInfo?.amount,
+    });
+  };
+
   const calculateNetPayable = (farmer: any) => {
     if (!farmer) return 0;
     const milk = parseFloat(farmer.milk_total) || 0;
@@ -1015,13 +1075,9 @@ const DynamicBillCycle = () => {
     const o1 = parseFloat(farmer.other1Deduction) || 0;
     const o2 = parseFloat(farmer.other2Deduction) || 0;
     const rec = parseFloat(farmer.received_total) || 0;
-    
-    // Safety check for bonusDeductionInfo
-    const bonusRate = bonusDeductionInfo?.bonus_deduction || 0;
-    const fixedAmount = bonusDeductionInfo?.fixed_deduction || 0;
-    const bonusDeduction = bonusRate * (farmer.quantity || 0);
-    
-    return milk - adv - cf - o1 - o2 - bonusDeduction - fixedAmount + rec;
+
+    // Other3 / Awshad / Pashu Vima, and the charges the milk covers
+    return milk - adv - cf - o1 - o2 - newHeadsDeducted(farmer) - chargesFor(farmer).applied + rec;
   };
 
       const getTravelQuantity = (
@@ -1275,6 +1331,8 @@ const DynamicBillCycle = () => {
 
         const farmersWithComm = chunk.map(farmer => ({
           ...farmer,
+          // The VLC's bill heads (Other3 / Awshad / Pashu Vima, Seva Shulak names)
+          bill_heads: (response.data as any).bill_heads ?? null,
           payments: getNormalizedPayments(farmer),
           travel_commission: buildTravelCommission(
             resolveFarmerCommission(farmer.farmer_id, farmer._displayMilkType as string, farmerCommMap, vlcComm),
@@ -1417,6 +1475,9 @@ const DynamicBillCycle = () => {
           payments: getNormalizedPayments(farmer),
           bonus_deduction_info: attachBonus(farmer, bonusMap, farmer.collections_summary?.total_quantity || 0, toDateApi).bonus_deduction_info,
           bonus_deduction_logs_summary: (response.data as any).bonus_deduction_logs_summary || null,
+          // Seva Shulak and the VLC's bill heads (Other3 / Awshad / Pashu Vima)
+          seva_shulak_info: (farmer as any).seva_shulak_info ?? null,
+          bill_heads: (response.data as any).bill_heads ?? null,
           travel_commission: buildTravelCommission(
             resolveFarmerCommission(farmer.farmer_id, farmerBillData[0]?.type || 'Cow', farmerCommMap, vlcCommission),
             getExportTravelQuantity(farmer.collections)
@@ -1563,6 +1624,9 @@ const DynamicBillCycle = () => {
         payments: getNormalizedPayments(mergedFarmer),
         bonus_deduction_info: attachBonus(mergedFarmer, bonusMap, mergedFarmer.collections_summary?.total_quantity || 0, toDateApi).bonus_deduction_info,
         bonus_deduction_logs_summary: (response.data as any).bonus_deduction_logs_summary || null,
+        // Seva Shulak and the VLC's bill heads (Other3 / Awshad / Pashu Vima)
+        seva_shulak_info: mergedFarmer.seva_shulak_info ?? null,
+        bill_heads: (response.data as any).bill_heads ?? null,
         travel_commission: buildTravelCommission(
           resolveFarmerCommission(mergedFarmer.farmer_id, farmerBillData[0]?.type || 'Cow', farmerCommMap, vlcCommission),
           getExportTravelQuantity(mergedFarmer.collections)
@@ -2084,8 +2148,39 @@ const DynamicBillCycle = () => {
                       </div>
                     </div>
 
+                    {/* Other3 / Awshad / Pashu Vima: switched on, or with money on them */}
+                    {visiblePageHeads(billHeads, currentFarmer, (head) => currentFarmer[`${head}_total_avail`] || 0).map((head) => {
+                      const f = NEW_HEAD_PAGE_FIELDS[head];
+                      const avail = currentFarmer[`${head}_total_avail`] || 0;
+                      return (
+                        <div key={head} className="grid grid-cols-3 gap-4 items-start">
+                          <div className="space-y-1">
+                            <p className="text-xs font-medium text-gray-700">{headLabel(billHeads, head, i18n.language)} Balance:</p>
+                            <div className="flex flex-col text-[10px] text-gray-500">
+                              <span>Prev: ₹{(currentFarmer[`${head}_prev`] || 0).toFixed(2)}</span>
+                              <span>Pay: ₹{(currentFarmer[`${head}_pay`] || 0).toFixed(2)}</span>
+                            </div>
+                            <p className="text-sm font-bold text-gray-800 border-t pt-1">Total: ₹{avail.toFixed(2)}</p>
+                          </div>
+                          <div className="flex items-center pt-6">
+                            <p className="text-sm font-semibold text-gray-700">₹{(currentFarmer[`${head}_pay`] || 0).toFixed(2)}</p>
+                          </div>
+                          <div className="space-y-1 pt-4">
+                            <Input
+                              type="number"
+                              placeholder="0.00"
+                              value={currentFarmer[f.deduction] || ""}
+                              onChange={(e) => handleDeductionChange(f.deduction, e.target.value)}
+                              className="h-7 text-sm"
+                            />
+                            <p className="text-[10px] font-bold text-red-500">Rem: ₹{(avail - (currentFarmer[f.deduction] || 0)).toFixed(2)}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+
                       {/* Bonus & Fixed Deduction Summary */}
-                      {(bonusDeductionInfo?.bonus_deduction > 0 || bonusDeductionInfo?.fixed_deduction > 0 || (vlcCommission && (new Date(endDate || new Date()) >= new Date(vlcCommission.effective_from)))) && (
+                      {(chargesFor(currentFarmer).seva_shulak > 0 || bonusDeductionInfo?.bonus_deduction > 0 || bonusDeductionInfo?.fixed_deduction > 0 || (vlcCommission && (new Date(endDate || new Date()) >= new Date(vlcCommission.effective_from)))) && (
                         <div className="pt-2 mt-2 border-t border-dashed border-gray-200">
                           {bonusDeductionInfo?.bonus_deduction > 0 && (
                             <div className="flex justify-between text-xs text-gray-500 mb-1">
@@ -2097,6 +2192,12 @@ const DynamicBillCycle = () => {
                             <div className="flex justify-between text-xs text-gray-500 mb-1">
                               <span>{bonusDeductionInfo.remark || 'इमारत निधी'}:</span>
                               <span className="font-semibold text-red-500">- ₹{(bonusDeductionInfo.fixed_deduction || 0).toFixed(2)}</span>
+                            </div>
+                          )}
+                          {chargesFor(currentFarmer).seva_shulak > 0 && (
+                            <div className="flex justify-between text-xs text-gray-500 mb-1">
+                              <span>{headLabel(billHeads, "seva_shulak", i18n.language)}:</span>
+                              <span className="font-semibold text-red-500">- ₹{chargesFor(currentFarmer).seva_shulak.toFixed(2)}</span>
                             </div>
                           )}
                           {/* {vlcCommission && (new Date(endDate || new Date()) >= new Date(vlcCommission.effective_from)) && (

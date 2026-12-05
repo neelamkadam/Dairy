@@ -19,9 +19,18 @@ import { generateTemplate4, FarmerBillData, BankDetails } from "@/templates/Shif
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import PdfLoader from "@/components/PdfLoader";
+import { NEW_DEBT_HEADS, headLabel, parseBillHeadConfig, type BillHeadConfig, type NewDebtHead } from "@/utils/billHeads";
+import {
+  NEW_HEAD_PAGE_FIELDS,
+  chargeBillFields,
+  newHeadBillFields,
+  newHeadsDeducted,
+  pageCharges,
+  visiblePageHeads,
+} from "@/utils/billPageHeads";
 
 const ShubhamMilkProduct = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const branches = useAppSelector((state) => state.branch.branches);
   const userId = useAppSelector((state) => state.authData?.userData?.id);
   const hideRateAmount = userId === '7';
@@ -73,6 +82,8 @@ const ShubhamMilkProduct = () => {
   const [farmersData, setFarmersData] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedFarmerIndex, setSelectedFarmerIndex] = useState(0);
+  // The VLC's bill heads (Other3 / Awshad / Pashu Vima, Seva Shulak), from the bill summary
+  const [billHeads, setBillHeads] = useState<BillHeadConfig | null>(null);
 
   const handleShow = async () => {
     if (!vlcId) {
@@ -93,6 +104,7 @@ const ShubhamMilkProduct = () => {
       );
 
       console.log("getAllFarmersBalance response:", data);
+      setBillHeads(data?.bill_heads ? parseBillHeadConfig(data.bill_heads) : null);
 
       // Fetch collection data with avg_fat, avg_snf, avg_water from new API - store separately for Cow and Buffalo
       interface TypeData {
@@ -172,6 +184,13 @@ const ShubhamMilkProduct = () => {
             existing.other1Amount += farmer.deductions?.other1 || 0;
             existing.other2Amount += farmer.deductions?.other2 || 0;
             existing.received_total += farmer.total_received || 0;
+            for (const head of NEW_DEBT_HEADS) {
+              const f = NEW_HEAD_PAGE_FIELDS[head];
+              const taken = Number(farmer.deductions?.[head]) || 0;
+              existing[f.amount] += taken;
+              existing[f.deduction] += taken;
+            }
+            if (!existing.sevaInfo && farmer.seva_shulak_info) existing.sevaInfo = farmer.seva_shulak_info;
           } else {
             farmerMap.set(farmerId, {
               farmer_id: farmerId,
@@ -186,6 +205,14 @@ const ShubhamMilkProduct = () => {
               other1Deduction: farmer.deductions?.other1 || 0,
               other2Amount: farmer.deductions?.other2 || 0,
               other2Deduction: farmer.deductions?.other2 || 0,
+              // Other3 / Awshad / Pashu Vima: taken this cycle, deducted in full unless changed
+              ...Object.fromEntries(NEW_DEBT_HEADS.flatMap((head) => {
+                const f = NEW_HEAD_PAGE_FIELDS[head];
+                const taken = Number(farmer.deductions?.[head]) || 0;
+                return [[f.amount, taken], [f.deduction, taken], [f.remaining, 0], [f.payment, ""]];
+              })),
+              // The farmer's Seva Shulak for the bill (from the bill summary)
+              sevaInfo: farmer.seva_shulak_info || null,
               received_total: farmer.total_received || 0,
               advance_remaining: 0,
               cattlefeed_remaining: 0,
@@ -277,8 +304,15 @@ const ShubhamMilkProduct = () => {
             farmer.other1_remaining = o1Remaining;
             farmer.other2_remaining = o2Remaining;
 
-            const hasData = advTotal > 0 || advRemaining > 0 || cfTotal > 0 || cfRemaining > 0 || 
-                           o1Total > 0 || o1Remaining > 0 || o2Total > 0 || o2Remaining > 0;
+            // Other3 / Awshad / Pashu Vima on the saved bill
+            for (const head of NEW_DEBT_HEADS) {
+              farmer[NEW_HEAD_PAGE_FIELDS[head].remaining] = parseFloat(billDetail[`${head}_remaining`] || 0);
+            }
+            const newHeadData = NEW_DEBT_HEADS.some((head) =>
+              parseFloat(billDetail[`${head}_total`] || 0) > 0 || parseFloat(billDetail[`${head}_remaining`] || 0) > 0);
+
+            const hasData = advTotal > 0 || advRemaining > 0 || cfTotal > 0 || cfRemaining > 0 ||
+                           o1Total > 0 || o1Remaining > 0 || o2Total > 0 || o2Remaining > 0 || newHeadData;
 
             if (hasData) {
               farmer.advance = advTotal + advRemaining;
@@ -289,6 +323,11 @@ const ShubhamMilkProduct = () => {
               farmer.other1Deduction = 0;
               farmer.other2Amount = o2Total + o2Remaining;
               farmer.other2Deduction = 0;
+              for (const head of NEW_DEBT_HEADS) {
+                const f = NEW_HEAD_PAGE_FIELDS[head];
+                farmer[f.amount] = parseFloat(billDetail[`${head}_total`] || 0) + parseFloat(billDetail[`${head}_remaining`] || 0);
+                farmer[f.deduction] = 0;
+              }
               farmer.hasBill = true;
             }
           }
@@ -307,7 +346,7 @@ const ShubhamMilkProduct = () => {
     }
   };
 
-  const handlePaymentSubmit = async (paymentType: "Advance" | "Cattle Feed" | "Other1" | "Other2", amount: string) => {
+  const handlePaymentSubmit = async (paymentType: "Advance" | "Cattle Feed" | "Other1" | "Other2" | NewDebtHead, amount: string) => {
     if (!amount || parseFloat(amount) <= 0) return;
     if (!startDate || !vlcId) return;
 
@@ -325,7 +364,8 @@ const ShubhamMilkProduct = () => {
         amount_taken: parseFloat(amount),
         received: 0
       });
-      toast.success(`${paymentType} payment recorded`);
+      const newHead = NEW_HEAD_PAGE_FIELDS[paymentType as NewDebtHead] ? (paymentType as NewDebtHead) : null;
+      toast.success(`${newHead ? headLabel(billHeads, newHead, i18n.language) : paymentType} payment recorded`);
       
       // Update local state immediately
       const paymentAmount = parseFloat(amount);
@@ -344,13 +384,18 @@ const ShubhamMilkProduct = () => {
           } else if (paymentType === "Other2") {
             updated.other2Amount = (farmer.other2Amount || 0) + paymentAmount;
             updated.paymentOther2 = "";
+          } else if (newHead) {
+            const f = NEW_HEAD_PAGE_FIELDS[newHead];
+            updated[f.amount] = (farmer[f.amount] || 0) + paymentAmount;
+            updated[f.payment] = "";
           }
           return updated;
         }
         return farmer;
       }));
     } catch (error) {
-      toast.error(`Failed to record ${paymentType} payment`);
+      // The server says why (e.g. the head is switched off)
+      toast.error((error as any)?.response?.data?.message || `Failed to record ${paymentType} payment`);
     }
   };
 
@@ -446,16 +491,27 @@ const ShubhamMilkProduct = () => {
         toast.warning(`Other 2 deduction cannot exceed ₹${maxValue.toFixed(2)}`);
         numValue = maxValue;
       }
+    } else if (typeof numValue === 'number') {
+      // Other3 / Awshad / Pashu Vima
+      const head = NEW_DEBT_HEADS.find((h) => NEW_HEAD_PAGE_FIELDS[h].deduction === field);
+      if (head) {
+        const maxValue = currentFarmer[NEW_HEAD_PAGE_FIELDS[head].amount] || 0;
+        if (numValue > maxValue) {
+          toast.warning(`${headLabel(billHeads, head, i18n.language)} deduction cannot exceed ₹${maxValue.toFixed(2)}`);
+          numValue = maxValue;
+        }
+      }
     }
 
     // Validate total deductions don't exceed net payable
     if (typeof numValue === 'number' && field.includes('Deduction')) {
       const tempFarmer = { ...currentFarmer, [field]: numValue };
-      const totalDeductions = tempFarmer.advanceDeduction + tempFarmer.cattleFeedDeduction + tempFarmer.other1Deduction + tempFarmer.other2Deduction;
-      const maxAllowed = tempFarmer.milk_total + tempFarmer.received_total;
+      const totalDeductions = tempFarmer.advanceDeduction + tempFarmer.cattleFeedDeduction + tempFarmer.other1Deduction + tempFarmer.other2Deduction + newHeadsDeducted(tempFarmer);
+      // Milk + received, less the charge the milk covers (Seva Shulak)
+      const maxAllowed = tempFarmer.milk_total + tempFarmer.received_total - chargesFor(tempFarmer).applied;
       
       if (totalDeductions > maxAllowed) {
-        const currentDeductions = currentFarmer.advanceDeduction + currentFarmer.cattleFeedDeduction + currentFarmer.other1Deduction + currentFarmer.other2Deduction;
+        const currentDeductions = currentFarmer.advanceDeduction + currentFarmer.cattleFeedDeduction + currentFarmer.other1Deduction + currentFarmer.other2Deduction + newHeadsDeducted(currentFarmer);
         const fieldCurrentValue = currentFarmer[field] || 0;
         const cappedValue = Math.max(0, maxAllowed - (currentDeductions - fieldCurrentValue));
         toast.error(`Total deductions cannot exceed Net Payable (₹${maxAllowed.toFixed(2)}). Value capped to ₹${cappedValue.toFixed(2)}`);
@@ -629,6 +685,24 @@ const ShubhamMilkProduct = () => {
         );
       }
       
+      // Other3 / Awshad / Pashu Vima given here
+      for (const head of NEW_DEBT_HEADS) {
+        const value = currentFarmer[NEW_HEAD_PAGE_FIELDS[head].payment];
+        if (value && parseFloat(value) > 0) {
+          paymentPromises.push(
+            paymentApi.create({
+              date: dateStr,
+              dairy_id: (selectedBranch as any)?.dairy_id || vlcId,
+              farmer_id: currentFarmer.farmer_id,
+              farmer_name: currentFarmer.name,
+              payment_type: head,
+              amount_taken: parseFloat(value),
+              received: 0
+            })
+          );
+        }
+      }
+
       // Execute all payment creations
       if (paymentPromises.length > 0) {
         await Promise.all(paymentPromises);
@@ -675,11 +749,16 @@ const ShubhamMilkProduct = () => {
         other1_total: currentFarmer.other1Deduction,
         other2_total: currentFarmer.other2Deduction,
         received_total: currentFarmer.received_total,
-        net_payable: currentFarmer.milk_total - (currentFarmer.advanceDeduction + currentFarmer.cattleFeedDeduction + currentFarmer.other1Deduction + currentFarmer.other2Deduction),
-        advance_remaining: currentFarmer.advance - currentFarmer.advanceDeduction,
+        // Milk less the debts and the charge the milk covers (Seva Shulak)
+        net_payable: currentFarmer.milk_total - (currentFarmer.advanceDeduction + currentFarmer.cattleFeedDeduction + currentFarmer.other1Deduction + currentFarmer.other2Deduction + newHeadsDeducted(currentFarmer)) - chargesFor(currentFarmer).applied,
+        // + any charge the milk could not cover
+        advance_remaining: currentFarmer.advance - currentFarmer.advanceDeduction + chargesFor(currentFarmer).overflow,
         cattlefeed_remaining: currentFarmer.cattleFeedAmount - currentFarmer.cattleFeedDeduction,
         other1_remaining: currentFarmer.other1Amount - currentFarmer.other1Deduction,
-        other2_remaining: currentFarmer.other2Amount - currentFarmer.other2Deduction
+        other2_remaining: currentFarmer.other2Amount - currentFarmer.other2Deduction,
+        // Other3 / Awshad / Pashu Vima, the charges as billed, and the bill-heads marker
+        ...newHeadBillFields(currentFarmer, (head) => currentFarmer[NEW_HEAD_PAGE_FIELDS[head].amount] || 0),
+        ...chargeBillFields(chargesFor(currentFarmer)),
       };
 
       await deductionApi.updateFarmerBillWeb(billData);
@@ -696,7 +775,8 @@ const ShubhamMilkProduct = () => {
               paymentAdvance: "",
               paymentCattleFeed: "",
               paymentOther1: "",
-              paymentOther2: ""
+              paymentOther2: "",
+              ...Object.fromEntries(NEW_DEBT_HEADS.map((head) => [NEW_HEAD_PAGE_FIELDS[head].payment, ""]))
             }
           : farmer
       ));
@@ -738,9 +818,14 @@ const ShubhamMilkProduct = () => {
     }
   };
 
+  // The charge this page takes: Seva Shulak (it applies no bonus / fixed); none without
+  // milk. What the milk cannot cover goes into advance remaining.
+  const chargesFor = (farmer: any) => pageCharges({ milkTotal: farmer?.milk_total, sevaShulak: farmer?.sevaInfo?.amount });
+
   const calculateNetPayable = (farmer: any) => {
     if (!farmer) return 0;
-    return farmer.milk_total - farmer.advanceDeduction - farmer.cattleFeedDeduction - farmer.other1Deduction - farmer.other2Deduction + farmer.received_total;
+    return farmer.milk_total - farmer.advanceDeduction - farmer.cattleFeedDeduction - farmer.other1Deduction - farmer.other2Deduction
+      - newHeadsDeducted(farmer) - chargesFor(farmer).applied + farmer.received_total;
   };
 
   const exportToPDF = async () => {
@@ -843,6 +928,7 @@ const ShubhamMilkProduct = () => {
           milkType: 'All',
           data: templateData,
           farmerBill: { farmerwise_bills: farmerBills },
+          billHeads,
           paymentSummary: { farmer_payments: farmerPaymentsFiltered },
           bankDetails: bankDetailsMap.get(farmerId),
           hideRateAmount: hideRateAmount
@@ -1068,6 +1154,7 @@ const ShubhamMilkProduct = () => {
         milkType: 'All',
         data: templateData,
         farmerBill: { farmerwise_bills: farmerBills },
+        billHeads,
         paymentSummary: { farmer_payments: farmerPaymentsFiltered },
         bankDetails: bankDetails,
         hideRateAmount: hideRateAmount
@@ -1615,6 +1702,59 @@ const ShubhamMilkProduct = () => {
                         <p className="text-xs text-green-600">After: ₹{(currentFarmer.other2Amount - currentFarmer.other2Deduction).toFixed(2)}</p>
                       </div>
                     </div>
+
+                    {/* Other3 / Awshad / Pashu Vima: switched on, or with money on them.
+                        New amounts can be given only while the head is switched on. */}
+                    {visiblePageHeads(billHeads, currentFarmer, (head) => currentFarmer[NEW_HEAD_PAGE_FIELDS[head].amount] || 0).map((head) => {
+                      const f = NEW_HEAD_PAGE_FIELDS[head];
+                      const label = headLabel(billHeads, head, i18n.language);
+                      const amount = currentFarmer[f.amount] || 0;
+                      return (
+                        <div key={head} className="grid grid-cols-3 gap-4 items-start">
+                          <div>
+                            <p className="text-xs font-medium text-gray-700">{label}:</p>
+                            <p className="text-sm font-bold text-gray-800">₹{amount.toFixed(2)}</p>
+                            {currentFarmer[f.remaining] > 0 && (
+                              <p className="text-xs text-red-500">Rem: ₹{currentFarmer[f.remaining].toFixed(2)}</p>
+                            )}
+                          </div>
+                          {billHeads?.heads?.[head]?.enabled ? (
+                            <Input
+                              type="number"
+                              placeholder="0.00"
+                              value={currentFarmer[f.payment] || ""}
+                              onChange={(e) => handleDeductionChange(f.payment, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  handlePaymentSubmit(head, currentFarmer[f.payment]);
+                                }
+                              }}
+                              className="h-7 text-sm"
+                            />
+                          ) : (
+                            <p className="text-xs text-gray-400 pt-1">Switched off</p>
+                          )}
+                          <div className="space-y-1">
+                            <Input
+                              type="number"
+                              placeholder="0.00"
+                              value={currentFarmer[f.deduction] || ""}
+                              onChange={(e) => handleDeductionChange(f.deduction, e.target.value)}
+                              className="h-7 text-sm"
+                            />
+                            <p className="text-xs text-green-600">After: ₹{(amount - (currentFarmer[f.deduction] || 0)).toFixed(2)}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {/* Seva Shulak: taken on every bill with milk */}
+                    {chargesFor(currentFarmer).seva_shulak > 0 && (
+                      <div className="flex justify-between text-xs text-gray-500 pt-2 border-t border-dashed border-gray-200">
+                        <span>{headLabel(billHeads, "seva_shulak", i18n.language)}:</span>
+                        <span className="font-semibold text-red-500">- ₹{chargesFor(currentFarmer).seva_shulak.toFixed(2)}</span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Net Payable */}

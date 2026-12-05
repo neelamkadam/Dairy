@@ -51,6 +51,8 @@ export const SECTION_ITEMS: Record<SidebarSectionKey, SidebarItemDef[]> = {
     { key: "add_farmer", titleKey: "add_farmer", titleDefault: "Add Farmer", href: ROUTES.MASTER.ADD_FARMER },
     { key: "add_rate_chart", titleKey: "add_rate_chart", titleDefault: "Add Rate Chart", href: ROUTES.MASTER.ADD_RATECHART },
     { key: "cattle_feed_stock", titleKey: "cattle_feed_stock", titleDefault: "Cattle Feed Stock", href: ROUTES.SETTINGS.CATTLE_FEED_STOCK },
+    // Allots and freezes stock for every VLC, so a sub-user gets it only once switched on.
+    { key: "bansi_cattle_feed", titleKey: "bansi_cattle_feed", titleDefault: "Bansi Cattle Feed", href: ROUTES.MASTER.BANSI_CATTLE_FEED, subUserOffByDefault: true },
     { key: "bonus", titleKey: "bonus", titleDefault: "Bonus", href: ROUTES.MASTER.BONUS },
     { key: "seva_shulak", titleKey: "seva_shulak", titleDefault: "Seva Shulak", href: ROUTES.MASTER.SEVA_SHULAK },
     { key: "other_expense", titleKey: "other_expense", titleDefault: "Other Expense", href: ROUTES.MASTER.OTHER_EXPENSE },
@@ -157,6 +159,7 @@ export const SECTION_ITEMS: Record<SidebarSectionKey, SidebarItemDef[]> = {
         { key: "cattle_feed_sales_report", titleKey: "cattle_feed_sales_report", titleDefault: "Cattle Feed Sales Report", href: ROUTES.REPORTS.CATTLE_FEED_SALES_REPORT },
         { key: "cattle_feed_stock_report", titleKey: "cattle_feed_stock_report", titleDefault: "Cattle Feed Stock Report", href: ROUTES.REPORTS.CATTLE_FEED_STOCK_REPORT },
         { key: "cattle_feed_purchases_report", titleKey: "cattle_feed_purchases_report", titleDefault: "Cattle Feed Purchases Report", href: ROUTES.REPORTS.CATTLE_FEED_PURCHASE_REPORT },
+        { key: "bansi_cattle_feed_report", titleKey: "bansi_cattle_feed_report", titleDefault: "Bansi Cattle Feed Report", href: ROUTES.REPORTS.BANSI_CATTLE_FEED_REPORT },
       ],
     },
   ],

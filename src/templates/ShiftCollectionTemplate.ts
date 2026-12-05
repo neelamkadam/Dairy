@@ -1,3 +1,5 @@
+import { NEW_DEBT_HEADS, canonicalDebtHead, headLabel, type BillHeadConfig, type NewDebtHead } from "@/utils/billHeads";
+
 export interface FarmerBillData {
   date: string;
   shift: string;
@@ -33,6 +35,8 @@ export interface Template2Data {
   paymentSummary?: any;
   bankDetails?: BankDetails;
   hideRateAmount?: boolean;
+  // The VLC's bill heads: names / switches of Other3 / Awshad / Pashu Vima, Seva Shulak
+  billHeads?: BillHeadConfig | null;
 }
 
 export const generateTemplate4 = (templateData: Template2Data): string => {
@@ -125,6 +129,12 @@ export const generateTemplate4 = (templateData: Template2Data): string => {
   let deductionAdvance = 0, deductionCattleFeed = 0, deductionOther1 = 0, deductionOther2 = 0;
   let previousAdvanceRemaining = 0, previousCattleFeedRemaining = 0, previousOther1Remaining = 0, previousOther2Remaining = 0;
   
+  // Other3 / Awshad / Pashu Vima: given in the period, deducted and left on the bill
+  const newPayments: Record<NewDebtHead, number> = { other3: 0, awshad: 0, pashu_vima: 0 };
+  const newDeductions: Record<NewDebtHead, number> = { other3: 0, awshad: 0, pashu_vima: 0 };
+  const newRemaining: Record<NewDebtHead, number> = { other3: 0, awshad: 0, pashu_vima: 0 };
+  let sevaShulak = 0;
+
   const farmerPayments = Array.isArray(templateData.paymentSummary?.farmer_payments) 
     ? templateData.paymentSummary.farmer_payments 
     : (Array.isArray(templateData.paymentSummary) ? templateData.paymentSummary : []);
@@ -137,6 +147,10 @@ export const generateTemplate4 = (templateData: Template2Data): string => {
     else if (paymentType === 'cattle feed') paymentsCattleFeed += amountTaken;
     else if (paymentType === 'other1') paymentsOther1 += amountTaken;
     else if (paymentType === 'other2') paymentsOther2 += amountTaken;
+    else {
+      const head = canonicalDebtHead(paymentType);
+      if (head && head in newPayments) newPayments[head as NewDebtHead] += amountTaken;
+    }
   });
   
   const farmerBillData = templateData.farmerBill?.farmerwise_bills?.find(
@@ -148,18 +162,28 @@ export const generateTemplate4 = (templateData: Template2Data): string => {
       deductionCattleFeed = parseFloat(farmerBillData.deductions.cattle_feed || 0);
       deductionOther1 = parseFloat(farmerBillData.deductions.other1 || 0);
       deductionOther2 = parseFloat(farmerBillData.deductions.other2 || 0);
+      for (const head of NEW_DEBT_HEADS) newDeductions[head] = parseFloat(farmerBillData.deductions[head] || 0);
     }
     if (farmerBillData.remaining) {
       previousAdvanceRemaining = parseFloat(farmerBillData.remaining.advance_remaining || 0);
       previousCattleFeedRemaining = parseFloat(farmerBillData.remaining.cattlefeed_remaining || 0);
       previousOther1Remaining = parseFloat(farmerBillData.remaining.other1_remaining || 0);
       previousOther2Remaining = parseFloat(farmerBillData.remaining.other2_remaining || 0);
+      for (const head of NEW_DEBT_HEADS) newRemaining[head] = parseFloat(farmerBillData.remaining[`${head}_remaining`] || 0);
     }
+    sevaShulak = parseFloat(farmerBillData.seva_shulak || 0);
   }
   
-  const totalDeduction = deductionAdvance + deductionCattleFeed + deductionOther1 + deductionOther2;
-  const totalPreviousRemaining = previousAdvanceRemaining + previousCattleFeedRemaining + previousOther1Remaining + previousOther2Remaining;
-  const totalPayments = paymentsAdvance + paymentsCattleFeed + paymentsOther1 + paymentsOther2;
+  // Rows for the new heads switched on, or with money on them
+  const newHeadRows = NEW_DEBT_HEADS.filter((head) =>
+    !!templateData.billHeads?.heads?.[head]?.enabled || newPayments[head] > 0 || newDeductions[head] > 0 || newRemaining[head] > 0);
+  const sumNew = (values: Record<NewDebtHead, number>) => NEW_DEBT_HEADS.reduce((sum, head) => sum + values[head], 0);
+
+  const totalDeduction = deductionAdvance + deductionCattleFeed + deductionOther1 + deductionOther2 + sumNew(newDeductions);
+  const totalPreviousRemaining = previousAdvanceRemaining + previousCattleFeedRemaining + previousOther1Remaining + previousOther2Remaining + sumNew(newRemaining);
+  const totalPayments = paymentsAdvance + paymentsCattleFeed + paymentsOther1 + paymentsOther2 + sumNew(newPayments);
+  // Seva Shulak as billed, taken from the milk (it never takes more than the milk)
+  const sevaTaken = Math.min(sevaShulak, Math.max(0, totalAmount));
   const advanceRemaining = Math.max(0, previousAdvanceRemaining + paymentsAdvance - deductionAdvance);
   const cattleFeedRemaining = Math.max(0, previousCattleFeedRemaining + paymentsCattleFeed - deductionCattleFeed);
   const other1Remaining = Math.max(0, previousOther1Remaining + paymentsOther1 - deductionOther1);
@@ -221,11 +245,12 @@ export const generateTemplate4 = (templateData: Template2Data): string => {
         <tr><td>Advance</td><td>0.00</td><td>${paymentsAdvance.toFixed(2)}</td><td>${deductionAdvance.toFixed(2)}</td><td>${previousAdvanceRemaining.toFixed(2)}</td></tr>
         <tr><td>Other 1</td><td>0.00</td><td>${paymentsOther1.toFixed(2)}</td><td>${deductionOther1.toFixed(2)}</td><td>${previousOther1Remaining.toFixed(2)}</td></tr>
         <tr><td>Other 2</td><td>0.00</td><td>${paymentsOther2.toFixed(2)}</td><td>${deductionOther2.toFixed(2)}</td><td>${previousOther2Remaining.toFixed(2)}</td></tr>
+        ${newHeadRows.map((head) => `<tr><td>${headLabel(templateData.billHeads ?? null, head, 'en')}</td><td>0.00</td><td>${newPayments[head].toFixed(2)}</td><td>${newDeductions[head].toFixed(2)}</td><td>${newRemaining[head].toFixed(2)}</td></tr>`).join('')}
         <tr class="total-row"><td><strong>Total</strong></td><td><strong>0.00</strong></td><td><strong>${totalPayments.toFixed(2)}</strong></td><td><strong>${totalDeduction.toFixed(2)}</strong></td><td><strong>${totalPreviousRemaining.toFixed(2)}</strong></td></tr>
       </tbody>
     </table>
     <div class="summary-info">
-      <div>${templateData.hideRateAmount ? `<strong>Per Liter Rate:</strong> ${totalLiters > 0 ? (totalAmount / totalLiters).toFixed(2) : "0.00"}<br>` : ''}<strong>Total Amount:</strong> ${totalAmount.toFixed(2)}<br><strong>Cow Milk:</strong> ${cowLiters.toFixed(2)} L<br><strong>Buffalo Milk:</strong> ${buffaloLiters.toFixed(2)} L<br><strong>Total Milk:</strong> ${totalLiters.toFixed(2)} L<br><strong>Total Deduction:</strong> ${totalDeduction.toFixed(2)}<br><strong>Net Payable:</strong> ${Math.max(0, totalAmount - totalDeduction).toFixed(2)}<br><strong>Remaining Amount:</strong> ${totalPreviousRemaining.toFixed(2)}</div>
+      <div>${templateData.hideRateAmount ? `<strong>Per Liter Rate:</strong> ${totalLiters > 0 ? (totalAmount / totalLiters).toFixed(2) : "0.00"}<br>` : ''}<strong>Total Amount:</strong> ${totalAmount.toFixed(2)}<br><strong>Cow Milk:</strong> ${cowLiters.toFixed(2)} L<br><strong>Buffalo Milk:</strong> ${buffaloLiters.toFixed(2)} L<br><strong>Total Milk:</strong> ${totalLiters.toFixed(2)} L<br><strong>Total Deduction:</strong> ${totalDeduction.toFixed(2)}<br>${sevaShulak > 0 ? `<strong>${headLabel(templateData.billHeads ?? null, 'seva_shulak', 'en')}:</strong> ${sevaShulak.toFixed(2)}<br>` : ''}<strong>Net Payable:</strong> ${Math.max(0, totalAmount - totalDeduction - sevaTaken).toFixed(2)}<br><strong>Remaining Amount:</strong> ${totalPreviousRemaining.toFixed(2)}</div>
       <div><strong>Bank Details:</strong><br><strong>A/C No.:</strong> ${templateData.bankDetails?.accountNumber || "N/A"}<br><strong>IFSC:</strong> ${templateData.bankDetails?.ifscCode || "N/A"}<br><strong>Bank:</strong> ${templateData.bankDetails?.bankName || "N/A"}<br><strong>Branch:</strong> ${templateData.bankDetails?.branchName || "N/A"}</div>
     </div>
   </div>

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { billHeadsApi } from "@/services/billHeadsApi";
-import { DEFAULT_LABELS, type DebtHead, type SwitchableHead } from "@/utils/billHeads";
+import { DEFAULT_LABELS, parseBillHeadConfig, type DebtHead, type SwitchableHead } from "@/utils/billHeads";
 import { SectionCard, SectionHeader, VariesBadge } from "./SettingsSection";
 import {
   LABEL_LANGUAGES,
@@ -43,7 +43,8 @@ const BillHeadsCard = ({ vlcIds }: { vlcIds: string[] }) => {
   useEffect(() => {
     setTouched(new Set());
     if (!vlcIds.length) {
-      setDraft(null);
+      // No VLC yet: show the heads with their defaults, greyed out, so the options are visible
+      setDraft(draftOf(parseBillHeadConfig(null)));
       setVaries(new Set());
       return;
     }
@@ -134,7 +135,7 @@ const BillHeadsCard = ({ vlcIds }: { vlcIds: string[] }) => {
     return name || DEFAULT_LABELS[head as SwitchableHead].en;
   };
 
-  const disabled = !draft || loading || saving;
+  const disabled = !vlcIds.length || !draft || loading || saving;
 
   return (
     <SectionCard>
@@ -148,9 +149,12 @@ const BillHeadsCard = ({ vlcIds }: { vlcIds: string[] }) => {
         </Button>
       </SectionHeader>
 
-      {!vlcIds.length ? (
-        <p className="p-4 text-xs text-amber-500">{t("select_vlc_to_load", "Select a VLC to load and save settings")}</p>
-      ) : (
+      {!vlcIds.length && (
+        <p className="px-4 pt-3 text-xs font-medium text-amber-600">
+          {t("bill_heads_select_vlc", "Select a VLC in the \"Select VLC\" card above to switch these heads on or off and save.")}
+        </p>
+      )}
+      {(
         <div className="p-4 grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2 space-y-3">
             {SWITCHABLE_HEADS.map((head) => {

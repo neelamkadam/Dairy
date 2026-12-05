@@ -42,6 +42,7 @@ import { AddFarmer } from "@/pages/Master/AddFarmer";
 import AddRateChart from "@/pages/Master/AddRateChart";
 import Bonus from "@/pages/Master/Bonus";
 import SevaShulak from "@/pages/Master/SevaShulak";
+import BansiCattleFeed from "@/pages/Master/BansiCattleFeed/BansiCattleFeed";
 import OtherExpense from "@/pages/Master/OtherExpense";
 import DairyEquipment from "@/pages/Master/DairyEquipment";
 import CreateRoute from "@/pages/Master/CreateRoute";
@@ -80,6 +81,7 @@ import CattleFeedFarmerWiseReport from "@/pages/Reports/CattleFeedFarmerWiseRepo
 import CattleFeedSalesReport from "@/pages/Reports/CattleFeedSalesReport";
 import CattleFeedPurchasesReport from "@/pages/Reports/CattleFeedPurchasesReport";
 import GroupCattleFeedStockReport from "@/pages/Reports/GroupCattleFeedStockReport";
+import BansiCattleFeedReport from "@/pages/Reports/BansiCattleFeedReport";
 import BonusReport from "@/pages/Reports/BonusReport";
 import GeneralSettings from "@/pages/Settings/GeneralSettings";
 import MachineEntryLock from "@/pages/Settings/MachineEntryLock";
@@ -213,6 +215,14 @@ export const AppRoutes = createBrowserRouter([
       {
         path: "seva-shulak",
         element: <SevaShulak />,
+      },
+      {
+        path: "bansi-cattle-feed",
+        element: <BansiCattleFeed />,
+      },
+      {
+        path: "bansi-cattle-feed-report",
+        element: <BansiCattleFeedReport />,
       },
       {
         path: "other-expense",
