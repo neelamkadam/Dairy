@@ -7,14 +7,16 @@ export interface SmsDairy {
   branchname: string | null;
   ownername: string | null;
   villagename: string | null;
-  /** The dairy's own SMS tick in its General Settings. */
-  dairy_sms_switch: boolean;
+  /** The dairy is on server SMS (settings.sms_mode = 'server'), chosen in the app or by an admin. */
+  server_mode: boolean;
+  /** The dairy's phone sends SMS from its own SIM (settings.sms = 1). */
+  phone_sms: boolean;
   billing_id: number | null;
   /** An admin gave this dairy SMS. Without it nothing is sent, whatever the dairy ticks. */
   has_access: boolean;
   /** Access given and not paused. */
   access_active: boolean;
-  /** Both switches on: collection SMS actually go out. */
+  /** Access given, not paused, and the dairy on server SMS: collection SMS go out from the server. */
   sending: boolean;
   billing_mode: "prepaid" | "postpaid" | null;
   /** Prepaid pack balance in rupees. */
@@ -46,8 +48,8 @@ export interface SmsAccessPayload {
   is_active: 0 | 1;
   effective_from?: string | null;
   remark?: string | null;
-  /** Also sets the dairy's own settings.sms switch. Leave out to keep it as is. */
-  sms_enabled?: 0 | 1;
+  /** 1 puts the dairy on server SMS (and turns its phone SMS off); 0 back on phone SMS. Leave out to keep it. */
+  server_sms?: 0 | 1;
 }
 
 export interface SmsPackPayload {

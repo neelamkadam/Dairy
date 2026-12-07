@@ -8,7 +8,8 @@ const dairy = (overrides: Partial<SmsDairy> = {}): SmsDairy => ({
   branchname: "Kolhapur",
   ownername: "R Patil",
   villagename: "Kagal",
-  dairy_sms_switch: true,
+  server_mode: true,
+  phone_sms: false,
   billing_id: 3,
   has_access: true,
   access_active: true,
@@ -34,15 +35,20 @@ const dairy = (overrides: Partial<SmsDairy> = {}): SmsDairy => ({
 
 describe("SMS access status", () => {
   it("a dairy never given SMS shows no access even if it ticked SMS itself", () => {
-    expect(smsStatus(dairy({ has_access: false, access_active: false, dairy_sms_switch: true })).key).toBe("no_access");
+    expect(smsStatus(dairy({ has_access: false, access_active: false, server_mode: true })).key).toBe("no_access");
   });
 
   it("a paused dairy shows paused before anything else", () => {
     expect(smsStatus(dairy({ access_active: false, sms_left: 0 })).key).toBe("paused");
   });
 
-  it("access given but unticked in the dairy's settings is called out", () => {
-    expect(smsStatus(dairy({ dairy_sms_switch: false })).key).toBe("dairy_off");
+  it("access given but the dairy still sends from its phone's SIM is called out", () => {
+    const status = smsStatus(dairy({ server_mode: false, phone_sms: true }));
+    expect([status.key, status.label]).toEqual(["phone_sms", "On phone SMS"]);
+  });
+
+  it("access given but SMS off in the app reads differently from phone SMS", () => {
+    expect(smsStatus(dairy({ server_mode: false, phone_sms: false })).label).toBe("SMS off in app");
   });
 
   it("an empty prepaid pack stops sending", () => {

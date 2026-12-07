@@ -66,7 +66,7 @@ interface AccessForm {
   rate: string;
   billingMode: BillingMode;
   freePerMonth: string;
-  dairySwitch: boolean;
+  serverSms: boolean;
   remark: string;
   startPack: string;
 }
@@ -169,7 +169,7 @@ const SmsManagement: React.FC = () => {
       rate: isNew ? '' : String(Number(dairy.effective_price_per_sms)),
       billingMode: (dairy.billing_mode as BillingMode) || 'prepaid',
       freePerMonth: isNew ? '0' : String(Number(dairy.effective_free_sms || 0)),
-      dairySwitch: isNew ? true : dairy.dairy_sms_switch,
+      serverSms: isNew ? true : dairy.server_mode,
       remark: dairy.remark || '',
       startPack: isNew ? '1000' : '',
     });
@@ -210,8 +210,8 @@ const SmsManagement: React.FC = () => {
       billing_mode: form.billingMode,
       remark: form.remark.trim() || null,
     };
-    if (isNew || form.dairySwitch !== dairy.dairy_sms_switch) {
-      payload.sms_enabled = form.dairySwitch ? 1 : 0;
+    if (isNew || form.serverSms !== dairy.server_mode) {
+      payload.server_sms = form.serverSms ? 1 : 0;
     }
 
     setSavingAccess(true);
@@ -657,18 +657,23 @@ const SmsManagement: React.FC = () => {
                 <div className="flex items-start justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
                   <div>
                     <div className="text-sm font-medium text-gray-800">
-                      {t('sms_dairy_switch', 'SMS ticked in the dairy’s settings')}
+                      {t('sms_server_switch', 'Send this dairy’s SMS from the server')}
                     </div>
                     <div className="text-xs text-gray-500">
-                      {t(
-                        'sms_dairy_switch_hint',
-                        'The dairy can untick it themselves to stop sending for a while.'
-                      )}
+                      {form.serverSms
+                        ? t(
+                            'sms_server_switch_on_hint',
+                            'The dairy’s phone stops sending from its SIM, so farmers never get two.'
+                          )
+                        : t(
+                            'sms_server_switch_off_hint',
+                            'The dairy keeps sending from its phone’s SIM. It can switch to server SMS in the app.'
+                          )}
                     </div>
                   </div>
                   <Switch
-                    checked={form.dairySwitch}
-                    onCheckedChange={(checked) => setForm({ ...form, dairySwitch: checked })}
+                    checked={form.serverSms}
+                    onCheckedChange={(checked) => setForm({ ...form, serverSms: checked })}
                   />
                 </div>
 

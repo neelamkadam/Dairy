@@ -1,6 +1,6 @@
 import type { SmsDairy } from "@/services/smsApi";
 
-export type SmsStatusKey = "no_access" | "paused" | "dairy_off" | "pack_empty" | "sending";
+export type SmsStatusKey = "no_access" | "paused" | "phone_sms" | "pack_empty" | "sending";
 
 export interface SmsStatus {
   key: SmsStatusKey;
@@ -15,11 +15,11 @@ const toNumber = (value: unknown): number => {
 };
 
 /**
- * Where a dairy stands, in the order an admin needs to fix it. SMS goes out
- * only when the admin has given access, has not paused it, the dairy has SMS
- * ticked in its own settings, and a prepaid dairy still has pack left.
+ * Where a dairy stands, in the order an admin needs to fix it. Server SMS goes
+ * out only when the admin has given access, has not paused it, the dairy is
+ * on server SMS (not its phone's SIM), and a prepaid dairy still has pack left.
  */
-export function smsStatus(dairy: Pick<SmsDairy, "has_access" | "access_active" | "dairy_sms_switch" | "billing_mode" | "sms_left">): SmsStatus {
+export function smsStatus(dairy: Pick<SmsDairy, "has_access" | "access_active" | "server_mode" | "phone_sms" | "billing_mode" | "sms_left">): SmsStatus {
   if (!dairy.has_access) {
     return {
       key: "no_access",
@@ -36,11 +36,13 @@ export function smsStatus(dairy: Pick<SmsDairy, "has_access" | "access_active" |
       className: "bg-amber-50 text-amber-700 border-amber-200",
     };
   }
-  if (!dairy.dairy_sms_switch) {
+  if (!dairy.server_mode) {
     return {
-      key: "dairy_off",
-      label: "Off in dairy settings",
-      hint: "Access given, but SMS is unticked in the dairy's General Settings",
+      key: "phone_sms",
+      label: dairy.phone_sms ? "On phone SMS" : "SMS off in app",
+      hint: dairy.phone_sms
+        ? "Access given, but the dairy still sends from its phone's SIM. Switch it to server SMS"
+        : "Access given, but SMS is off in the dairy's app",
       className: "bg-sky-50 text-sky-700 border-sky-200",
     };
   }
