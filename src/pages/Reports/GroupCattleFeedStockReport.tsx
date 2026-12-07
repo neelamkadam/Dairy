@@ -13,11 +13,7 @@ import { Label } from "@/components/ui/label";
 import { useAppSelector } from "@/redux/store";
 import { cattleFeedApi, CattleFeedStock } from "@/services/cattleFeedApi";
 import { ROUTES } from "@/constatnts/routesConstants";
-import {
-  parsePurchaseEntries,
-  totalPurchasedQty,
-  totalPurchasedValue,
-} from "@/utils/cattleFeedPurchases";
+import { parsePurchaseEntries, purchasesBetween } from "@/utils/cattleFeedPurchases";
 import { registerDevanagariFont } from "@/utils/pdfFonts";
 
 interface PurchaseRow {
@@ -42,6 +38,10 @@ const formatDay = (value: string) => {
   return Number.isNaN(parsed.getTime()) ? "—" : format(parsed, "dd-MM-yyyy");
 };
 
+// The period opens on the current month, as on the VLC purchases report.
+const firstOfMonth = () => format(new Date(new Date().getFullYear(), new Date().getMonth(), 1), "yyyy-MM-dd");
+const lastOfMonth = () => format(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0), "yyyy-MM-dd");
+
 const GroupCattleFeedStockReport: React.FC = () => {
   const navigate = useNavigate();
   const authState = useAppSelector((state) => state.authData);
@@ -50,6 +50,9 @@ const GroupCattleFeedStockReport: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [stocks, setStocks] = useState<CattleFeedStock[]>([]);
   const [search, setSearch] = useState("");
+  const [startDate, setStartDate] = useState<string>(firstOfMonth);
+  const [endDate, setEndDate] = useState<string>(lastOfMonth);
+  const invalidPeriod = !startDate || !endDate || startDate > endDate;
 
   useEffect(() => {
     if (!webUserId) return;
@@ -76,32 +79,35 @@ const GroupCattleFeedStockReport: React.FC = () => {
   }, [webUserId]);
 
   const sections = useMemo<StockSection[]>(() => {
+    if (invalidPeriod) return [];
     const term = search.trim().toLowerCase();
 
     return stocks
       .filter((item) => !term || item.stock_name?.toLowerCase().includes(term))
       .map((item) => {
-        // The full purchase log, oldest first - no date window, the report is
-        // meant to show everything currently held.
-        const entries = parsePurchaseEntries(item);
+        // The purchases logged within the period, oldest first.
+        const rows: PurchaseRow[] = purchasesBetween(parsePurchaseEntries(item), startDate, endDate)
+          .map((entry) => ({
+            date: entry.purchase_date,
+            qty: entry.qty,
+            purchaseRate: entry.purchase_rate,
+            value: entry.qty * entry.purchase_rate,
+          }));
 
         return {
           id: item.id,
           stockName: item.stock_name?.trim() || "—",
           currentStock: Number(item.stock) || 0,
           sellingRate: Number(item.amount) || 0,
-          rows: entries.map((entry) => ({
-            date: entry.purchase_date,
-            qty: entry.qty,
-            purchaseRate: entry.purchase_rate,
-            value: entry.qty * entry.purchase_rate,
-          })),
-          qty: totalPurchasedQty(entries),
-          value: totalPurchasedValue(entries),
+          rows,
+          qty: rows.reduce((sum, row) => sum + row.qty, 0),
+          value: rows.reduce((sum, row) => sum + row.value, 0),
         };
       })
+      // Only the stocks bought in the period.
+      .filter((section) => section.rows.length > 0)
       .sort((a, b) => a.stockName.localeCompare(b.stockName));
-  }, [stocks, search]);
+  }, [stocks, search, startDate, endDate, invalidPeriod]);
 
   const totals = useMemo(
     () =>
@@ -130,15 +136,11 @@ const GroupCattleFeedStockReport: React.FC = () => {
     doc.setFontSize(16);
     doc.text("Group Cattle Feed Stock Report", 14, 15);
     doc.setFontSize(10);
-    doc.text("Central master pool - complete purchase history", 14, 22);
+    doc.text(`Central master pool - purchases from ${formatDay(startDate)} to ${formatDay(endDate)}`, 14, 22);
     doc.text(`Generated: ${format(new Date(), "dd-MM-yyyy")}`, 14, 28);
 
     const body: string[][] = [];
     sections.forEach((section) => {
-      if (section.rows.length === 0) {
-        body.push([section.stockName, "—", "No purchase history", "—", "—"]);
-        return;
-      }
       section.rows.forEach((row, index) => {
         body.push([
           index === 0 ? section.stockName : "",
@@ -176,7 +178,7 @@ const GroupCattleFeedStockReport: React.FC = () => {
       },
     });
 
-    doc.save(`Group_Cattle_Feed_Stock_Report_${format(new Date(), "yyyy-MM-dd")}.pdf`);
+    doc.save(`Group_Cattle_Feed_Stock_Report_${startDate}_to_${endDate}.pdf`);
     toast.success("PDF exported successfully");
   };
 
@@ -190,7 +192,7 @@ const GroupCattleFeedStockReport: React.FC = () => {
               Group Cattle Feed Stock Report
             </h1>
             <p className="text-sm text-slate-500 font-medium">
-              Every master-pool item with the dates it was purchased and the quantity added.
+              Master-pool items purchased between the selected dates, with each purchase and the quantity added.
             </p>
           </div>
           <Button
@@ -205,8 +207,28 @@ const GroupCattleFeedStockReport: React.FC = () => {
 
         <Card className="border-none shadow-[0_4px_20px_rgb(0,0,0,0.05)] bg-white">
           <CardContent className="p-6">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="space-y-2 md:col-span-2">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="space-y-2">
+                <Label className="text-sm font-semibold text-slate-700">From Date</Label>
+                <Input
+                  type="date"
+                  value={startDate}
+                  max={endDate || undefined}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="bg-slate-50 border-slate-200 h-11"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-sm font-semibold text-slate-700">To Date</Label>
+                <Input
+                  type="date"
+                  value={endDate}
+                  min={startDate || undefined}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="bg-slate-50 border-slate-200 h-11"
+                />
+              </div>
+              <div className="space-y-2">
                 <Label className="text-sm font-semibold text-slate-700">Search Stock</Label>
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
@@ -229,6 +251,11 @@ const GroupCattleFeedStockReport: React.FC = () => {
                 </Button>
               </div>
             </div>
+            {invalidPeriod && (
+              <p className="mt-3 text-sm font-medium text-red-600">
+                Choose a From date on or before the To date.
+              </p>
+            )}
           </CardContent>
         </Card>
 
@@ -236,7 +263,7 @@ const GroupCattleFeedStockReport: React.FC = () => {
           <Card className="border-none shadow-[0_4px_20px_rgb(0,0,0,0.03)] bg-white border-l-4 border-l-indigo-600">
             <CardContent className="p-5">
               <div className="text-[10px] text-slate-500 font-black uppercase tracking-widest mb-1.5">
-                Total Qty Purchased
+                Qty Purchased in Period
               </div>
               <div className="text-2xl font-black text-slate-900">{totals.qty}</div>
             </CardContent>
@@ -244,7 +271,7 @@ const GroupCattleFeedStockReport: React.FC = () => {
           <Card className="border-none shadow-[0_4px_20px_rgb(0,0,0,0.03)] bg-white border-l-4 border-l-green-600">
             <CardContent className="p-5">
               <div className="text-[10px] text-green-600 font-black uppercase tracking-widest mb-1.5">
-                Total Purchase Value
+                Purchase Value in Period
               </div>
               <div className="text-2xl font-black text-green-700">₹{totals.value.toFixed(2)}</div>
             </CardContent>
@@ -252,7 +279,7 @@ const GroupCattleFeedStockReport: React.FC = () => {
           <Card className="border-none shadow-[0_4px_20px_rgb(0,0,0,0.03)] bg-white border-l-4 border-l-slate-900">
             <CardContent className="p-5">
               <div className="text-[10px] text-slate-500 font-black uppercase tracking-widest mb-1.5">
-                Current Pool Balance
+                Current Balance of These Items
               </div>
               <div className="text-2xl font-black text-slate-900">{totals.balance}</div>
             </CardContent>
@@ -266,9 +293,15 @@ const GroupCattleFeedStockReport: React.FC = () => {
             ) : sections.length === 0 ? (
               <div className="py-24 flex flex-col items-center justify-center text-center">
                 <Package className="w-16 h-16 text-slate-200 mb-4" />
-                <h3 className="text-slate-800 font-bold text-lg">No Master Stocks Found</h3>
-                <p className="text-slate-400 max-w-[280px]">
-                  Add inventory to the central pool to see its purchase history here.
+                <h3 className="text-slate-800 font-bold text-lg">
+                  {stocks.length === 0 ? "No Master Stocks Found" : "No Purchases in This Period"}
+                </h3>
+                <p className="text-slate-400 max-w-[320px]">
+                  {stocks.length === 0
+                    ? "Add inventory to the central pool to see its purchase history here."
+                    : invalidPeriod
+                      ? "The From date is after the To date."
+                      : `No master-pool stock was purchased between ${formatDay(startDate)} and ${formatDay(endDate)}.`}
                 </p>
               </div>
             ) : (
@@ -287,55 +320,38 @@ const GroupCattleFeedStockReport: React.FC = () => {
                   <tbody>
                     {sections.map((section) => (
                       <React.Fragment key={section.id}>
-                        {section.rows.length === 0 ? (
-                          <tr className="hover:bg-slate-50">
-                            <td className="border border-slate-200 p-2 font-bold text-slate-900 uppercase">
-                              {section.stockName}
-                            </td>
-                            <td
-                              className="border border-slate-200 p-2 text-center text-slate-400"
-                              colSpan={4}
-                            >
-                              No purchase history recorded
+                        {section.rows.map((row, index) => (
+                          <tr key={`${section.id}-${index}`} className="hover:bg-slate-50">
+                            {index === 0 && (
+                              <td
+                                className="border border-slate-200 p-2 font-bold text-slate-900 uppercase align-top"
+                                rowSpan={section.rows.length}
+                              >
+                                {section.stockName}
+                              </td>
+                            )}
+                            <td className="border border-slate-200 p-2 text-center">
+                              {formatDay(row.date)}
                             </td>
                             <td className="border border-slate-200 p-2 text-center font-bold">
-                              {section.currentStock}
+                              {row.qty}
                             </td>
+                            <td className="border border-slate-200 p-2 text-center">
+                              ₹{row.purchaseRate.toFixed(2)}
+                            </td>
+                            <td className="border border-slate-200 p-2 text-center">
+                              ₹{row.value.toFixed(2)}
+                            </td>
+                            {index === 0 && (
+                              <td
+                                className="border border-slate-200 p-2 text-center font-bold align-top"
+                                rowSpan={section.rows.length}
+                              >
+                                {section.currentStock}
+                              </td>
+                            )}
                           </tr>
-                        ) : (
-                          section.rows.map((row, index) => (
-                            <tr key={`${section.id}-${index}`} className="hover:bg-slate-50">
-                              {index === 0 && (
-                                <td
-                                  className="border border-slate-200 p-2 font-bold text-slate-900 uppercase align-top"
-                                  rowSpan={section.rows.length}
-                                >
-                                  {section.stockName}
-                                </td>
-                              )}
-                              <td className="border border-slate-200 p-2 text-center">
-                                {formatDay(row.date)}
-                              </td>
-                              <td className="border border-slate-200 p-2 text-center font-bold">
-                                {row.qty}
-                              </td>
-                              <td className="border border-slate-200 p-2 text-center">
-                                ₹{row.purchaseRate.toFixed(2)}
-                              </td>
-                              <td className="border border-slate-200 p-2 text-center">
-                                ₹{row.value.toFixed(2)}
-                              </td>
-                              {index === 0 && (
-                                <td
-                                  className="border border-slate-200 p-2 text-center font-bold align-top"
-                                  rowSpan={section.rows.length}
-                                >
-                                  {section.currentStock}
-                                </td>
-                              )}
-                            </tr>
-                          ))
-                        )}
+                        ))}
                         <tr className="bg-slate-50 font-bold">
                           <td className="border border-slate-200 p-2 text-right" colSpan={2}>
                             {section.stockName} Total

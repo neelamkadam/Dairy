@@ -96,6 +96,21 @@ export const appendPurchaseEntry = (
   entry: CattleFeedPurchaseEntry
 ): CattleFeedDateValue[] => [...toRawEntries(stock.date), entry];
 
+/**
+ * The purchases made from `start` to `end`, both "yyyy-MM-dd" and inclusive.
+ * Only the day is compared, so a legacy entry stored with a time of day still
+ * falls on its date.
+ */
+export const purchasesBetween = (
+  entries: CattleFeedPurchaseEntry[],
+  start: string,
+  end: string
+): CattleFeedPurchaseEntry[] =>
+  entries.filter((entry) => {
+    const day = entry.purchase_date.slice(0, 10);
+    return day >= start && day <= end;
+  });
+
 /** Most recent purchase day, or null when the log is empty. */
 export const latestPurchaseDate = (stock: StockLike): string | null => {
   const entries = parsePurchaseEntries(stock);
