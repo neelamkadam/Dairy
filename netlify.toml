@@ -3,6 +3,18 @@
   publish = "dist"
 
 [[redirects]]
+  from = "https://neodairysale.netlify.app/*"
+  to = "https://dairy.neodairysales.com/:splat"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "http://neodairysale.netlify.app/*"
+  to = "https://dairy.neodairysales.com/:splat"
+  status = 301
+  force = true
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
