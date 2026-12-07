@@ -3,7 +3,7 @@ import {
   ChevronDown, Menu, X,
   LayoutDashboard, Building2, Settings,
   ShieldAlert, UserCheck, Smartphone,
-  Monitor, ShieldCheck, Dot, FileText, Ban
+  Monitor, ShieldCheck, Dot, FileText, Ban, MessageSquare
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -76,6 +76,11 @@ const getMenuItems = (t: any): MenuItem[] => [
     children: [
       { title: t('blocked_numbers', 'Blocked Numbers'), icon: <Dot size={24} />, href: ROUTES.BLOCKED_NUMBERS }
     ]
+  },
+  {
+    title: t('sms_management', 'SMS Management'),
+    icon: <MessageSquare size={20} className="stroke-[1.5]" />,
+    href: ROUTES.SMS_MANAGEMENT
   }
 ];
 

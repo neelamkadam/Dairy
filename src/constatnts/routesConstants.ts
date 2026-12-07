@@ -123,4 +123,5 @@ export const ROUTES = {
   },
   QUOTATION: `/admin/quotation-maker`,
   BLOCKED_NUMBERS: `/admin/blocked-numbers`,
+  SMS_MANAGEMENT: `/admin/sms-management`,
 };

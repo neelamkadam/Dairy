@@ -101,6 +101,7 @@ import Attendance from "@/pages/Attendance/Attendance";
 import Supervisor from "@/pages/Attendance/Supervisor";
 import QuotationMaker from "@/pages/AdminMaster/QuotationMaker";
 import BlockedNumbers from "@/pages/AdminMaster/BlockedNumbers";
+import SmsManagement from "@/pages/AdminMaster/SmsManagement";
 import ErrorPage from "@/pages/ErrorPage";
 import { createBrowserRouter } from "react-router-dom";
 
@@ -538,6 +539,10 @@ export const AppRoutes = createBrowserRouter([
       {
         path: "blocked-numbers",
         element: <BlockedNumbers />,
+      },
+      {
+        path: "sms-management",
+        element: <SmsManagement />,
       },
     ],
   },
