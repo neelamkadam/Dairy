@@ -336,6 +336,9 @@ const FarmerPayment: React.FC = () => {
         toast.success("Payment log deleted successfully");
         setIsDeleteModalOpen(false);
         fetchSummary();
+        // A cattle feed sale's bags go back to the VLC or group stock they came from.
+        if (vlcId) fetchVlcStocks(vlcId);
+        fetchGroupStocks();
       }
     } catch (e) {
       console.error("Delete log error:", e);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
@@ -39,7 +39,7 @@ import {
   HelpCircle, Truck, Scale, Droplets, Banknote, Save, RefreshCcw,
   Loader2, IndianRupee, User, Car, Layers, MapPin, Plus, Minus,
   Clock, Beaker, Thermometer, Milk, AlertTriangle, Search,
-  FileText, ClipboardList, Pencil
+  FileText, ClipboardList, Pencil, X
 } from "lucide-react";
 import { usePostApi, useGetApi, usePutApi } from "@/services/use-api";
 import { toast } from "react-toastify";
@@ -81,6 +81,40 @@ interface Destination {
   vlc?: string;
 }
 
+const emptyForm = () => ({
+  vlcId: "",
+  weight: "",
+  avgFat: "",
+  avgSnf: "",
+  ratePerLiter: "",
+  commissionPerLiter: "",
+  totalAmount: "",
+  driverName: "",
+  vehicleNumber: "",
+  compartment: "",
+  destinationName: "",
+  time: format(new Date(), "HH:mm"),
+  liter: "",
+  acidity: "",
+  temperature: "",
+  milkType: "Both",
+  clr: "",
+  sealsInput: "",   // comma-separated raw input
+});
+
+type DispatchForm = ReturnType<typeof emptyForm>;
+
+/** Everything the form shows, so it can be set aside while an entry is edited. */
+interface FormDraft {
+  formData: DispatchForm;
+  selectedDate: Date;
+  adulterantResults: AdulterantResults;
+  destCodeInput: string;
+  destinations: Destination[];
+}
+
+const toField = (value: unknown) => (value === null || value === undefined ? "" : String(value));
+
 const DispatchEntry = () => {
   const { t } = useTranslation();
   const { postData, isLoading } = usePostApi({
@@ -95,27 +129,7 @@ const DispatchEntry = () => {
   const { userData } = useAppSelector((state) => state.authData);
 
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
-  const [formData, setFormData] = useState({
-    vlcId: "",
-    weight: "",
-    avgFat: "",
-    avgSnf: "",
-    ratePerLiter: "",
-    commissionPerLiter: "",
-    totalAmount: "",
-    // New fields
-    driverName: "",
-    vehicleNumber: "",
-    compartment: "",
-    destinationName: "",
-    time: format(new Date(), "HH:mm"),
-    liter: "",
-    acidity: "",
-    temperature: "",
-    milkType: "Both",
-    clr: "",
-    sealsInput: "",   // comma-separated raw input
-  });
+  const [formData, setFormData] = useState<DispatchForm>(emptyForm);
 
   // Parsed seals array derived from sealsInput
   const parsedSeals = formData.sealsInput
@@ -151,49 +165,100 @@ const DispatchEntry = () => {
   const [destFetchLoading, setDestFetchLoading] = useState(false);
   const [destCodeInput, setDestCodeInput] = useState("");
 
-  // Edit entry state
-  const [editSheetOpen, setEditSheetOpen] = useState(false);
+  // Editing an entry loads it into the main form, so every field can be changed
+  // with the same calculations as a new entry. Whatever was being typed before
+  // is set aside and comes back when the edit ends.
   const [editingEntry, setEditingEntry] = useState<any | null>(null);
-  const [editForm, setEditForm] = useState({
-    clr: "",
-    sealsInput: "",
-  });
+  const editingIdRef = useRef<number | null>(null);
+  const draftBeforeEdit = useRef<FormDraft | null>(null);
+  const formCardRef = useRef<HTMLDivElement>(null);
 
-  const parsedEditSeals = editForm.sealsInput
-    ? editForm.sealsInput.split(",").map((s) => s.trim()).filter(Boolean)
-    : [];
-
-  const handleEditOpen = (entry: any) => {
-    setEditingEntry(entry);
-    setEditForm({
-      clr: entry.clr != null ? String(entry.clr) : "",
-      sealsInput: Array.isArray(entry.seals) ? entry.seals.join(", ") : "",
-    });
-    setEditSheetOpen(true);
+  // Entries store the destination's name only. Find its code so the Dest Code
+  // box shows it, as it did when the entry was made; the name alone is enough
+  // to save, so a failed lookup changes nothing.
+  const lookUpDestinationCode = async (vlc: string, name: string, entryId: number) => {
+    try {
+      const response = await AxiosClient.get(
+        `/web/collection/dispatch-destination/count?vlc=${encodeURIComponent(vlc)}`
+      );
+      const list: Destination[] = Array.isArray(response?.data?.destinations) ? response.data.destinations : [];
+      const match = list.find((d) => d.name === name);
+      if (!match || editingIdRef.current !== entryId) return;
+      // Leave it alone if the operator has already looked up another destination.
+      setDestinations(prev => (prev.length === 1 && prev[0].name === name && !prev[0].code ? [match] : prev));
+      setDestCodeInput(prev => (prev === "" ? match.code : prev));
+    } catch {
+      // keep the name without a code
+    }
   };
 
-  const handleEditSubmit = async () => {
-    if (!editingEntry?.id) return;
-    try {
-      const body: Record<string, any> = {};
-      if (editForm.clr) body.clr = parseFloat(editForm.clr);
-      if (parsedEditSeals.length > 0) body.seals = parsedEditSeals;
-
-      const response = await putData(
-        body,
-        `/web/collection/dispatch-entry/${editingEntry.id}`
-      );
-
-      if (response?.data?.success) {
-        toast.success(response.data.message || t('dispatch_entry_updated', 'Dispatch entry updated successfully'));
-        setEditSheetOpen(false);
-        setEditingEntry(null);
-        // Refresh the summary list
-        handleOpenDispatchSummary();
-      }
-    } catch (error: any) {
-      toast.error(error?.response?.data?.message || t('failed_update_dispatch', 'Failed to update dispatch entry'));
+  const handleEditOpen = (entry: any) => {
+    // Only set the draft aside on the first edit: moving straight on to another
+    // entry must not stash the one being edited as if it were the draft.
+    if (!editingEntry) {
+      draftBeforeEdit.current = { formData, selectedDate, adulterantResults, destCodeInput, destinations };
     }
+
+    // The weight column holds the liter value (see handleSubmit), so the
+    // kilogram figure is worked back out from the liters.
+    const liter = toField(entry.liter ?? entry.weight);
+    const entryDate = entry.date ? new Date(entry.date) : null;
+    const destinationName = toField(entry.destination_name);
+
+    setFormData({
+      vlcId: toField(entry.vlc),
+      weight: calculateWeightFromLiter(liter),
+      liter,
+      avgFat: toField(entry.avg_fat),
+      avgSnf: toField(entry.avg_snf),
+      clr: toField(entry.clr),
+      acidity: toField(entry.acidity),
+      temperature: toField(entry.temperature),
+      ratePerLiter: toField(entry.rate_per_liter),
+      commissionPerLiter: toField(entry.commission_amount_per_liter),
+      totalAmount: toField(entry.total_amount),
+      driverName: toField(entry.driver_name),
+      vehicleNumber: toField(entry.vehicle_number),
+      compartment: toField(entry.compartment),
+      destinationName,
+      // Stored as "HH:mm:ss"; the picker works in "HH:mm".
+      time: toField(entry.time).slice(0, 5) || format(new Date(), "HH:mm"),
+      milkType: entry.milk_type || "Both",
+      sealsInput: Array.isArray(entry.seals) ? entry.seals.join(", ") : "",
+    });
+    if (entryDate && isValid(entryDate)) setSelectedDate(entryDate);
+    setAdulterantResults(
+      ADULTERANTS.reduce((acc, a) => ({ ...acc, [a]: Number(entry[a]) === 1 }), {} as AdulterantResults)
+    );
+    // The destination dropdown only shows a name it has in its list.
+    setDestinations(destinationName ? [{ code: "", name: destinationName }] : []);
+    setDestCodeInput("");
+
+    editingIdRef.current = entry.id;
+    setEditingEntry(entry);
+    setDispatchSummaryOpen(false);
+    // Once the summary dialog has let go of the page's scroll.
+    setTimeout(() => formCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+
+    if (destinationName && entry.vlc) lookUpDestinationCode(toField(entry.vlc), destinationName, entry.id);
+  };
+
+  /** Leave edit mode and bring back what was in the form before it. */
+  const endEdit = () => {
+    const draft = draftBeforeEdit.current;
+    draftBeforeEdit.current = null;
+    editingIdRef.current = null;
+    setEditingEntry(null);
+    if (draft) {
+      setFormData(draft.formData);
+      setSelectedDate(draft.selectedDate);
+      setAdulterantResults(draft.adulterantResults);
+      setDestCodeInput(draft.destCodeInput);
+      setDestinations(draft.destinations);
+    } else {
+      handleClear();
+    }
+    return draft;
   };
 
   // Summary modals state
@@ -221,17 +286,18 @@ const DispatchEntry = () => {
     return `${String(hour12).padStart(2, '0')}:${minuteStr || '00'} ${suffix}`;
   };
 
-  const handleOpenDispatchSummary = async () => {
-    if (!formData.vlcId) {
+  // Lists the dispatches of one VLC on one day: the form's, unless told which.
+  const handleOpenDispatchSummary = async (vlc: string = formData.vlcId, date: Date = selectedDate) => {
+    if (!vlc) {
       toast.error(t('select_vlc_first', 'Please select a VLC first'));
       return;
     }
     setDispatchSummaryOpen(true);
     setSummaryLoading(true);
     try {
-      const formattedDate = format(selectedDate, 'yyyy-MM-dd');
+      const formattedDate = format(date, 'yyyy-MM-dd');
       const response = await AxiosClient.get(
-        `/web/collection/dispatch-entries-by-vlc?date=${formattedDate}&vlc=${encodeURIComponent(formData.vlcId)}`
+        `/web/collection/dispatch-entries-by-vlc?date=${formattedDate}&vlc=${encodeURIComponent(vlc)}`
       );
       if (response?.data?.success) {
         setDispatchEntries(Array.isArray(response.data.data) ? response.data.data : []);
@@ -315,6 +381,9 @@ const DispatchEntry = () => {
       vlcId: val,
       destinationName: "", // Reset destination when VLC changes
     }));
+    // Destination codes belong to a VLC, so the old code means nothing now.
+    setDestCodeInput("");
+    setDestinations([]);
   };
 
   const downloadVoucher = (payload: Record<string, any>, created?: any) => {
@@ -401,6 +470,21 @@ const DispatchEntry = () => {
         ...(formData.clr ? { clr: parseFloat(formData.clr) } : {}),
       };
 
+      if (editingEntry) {
+        // An edit sends every field, so a cleared CLR is cleared on the entry too.
+        const response = await putData(
+          { ...payload, clr: formData.clr ? parseFloat(formData.clr) : null },
+          `/web/collection/dispatch-entry/${editingEntry.id}`
+        );
+        if (response?.data?.success) {
+          toast.success(response.data.message || t('dispatch_entry_updated', 'Dispatch entry updated successfully'));
+          const draft = endEdit();
+          // Back to the list the entry was opened from, now showing the change.
+          if (draft?.formData.vlcId) handleOpenDispatchSummary(draft.formData.vlcId, draft.selectedDate);
+        }
+        return;
+      }
+
       const response = await postData(payload);
 
       if (response?.data?.success) {
@@ -409,31 +493,17 @@ const DispatchEntry = () => {
         handleClear();
       }
     } catch (error: any) {
-      toast.error(error?.response?.data?.message || t('failed_create_dispatch', 'Failed to create dispatch entry'));
+      toast.error(
+        error?.response?.data?.message ||
+        (editingEntry
+          ? t('failed_update_dispatch', 'Failed to update dispatch entry')
+          : t('failed_create_dispatch', 'Failed to create dispatch entry'))
+      );
     }
   };
 
   const handleClear = () => {
-    setFormData({
-      vlcId: "",
-      weight: "",
-      avgFat: "",
-      avgSnf: "",
-      ratePerLiter: "",
-      commissionPerLiter: "",
-      totalAmount: "",
-      driverName: "",
-      vehicleNumber: "",
-      compartment: "",
-      destinationName: "",
-      time: format(new Date(), "HH:mm"),
-      liter: "",
-      acidity: "",
-      temperature: "",
-      milkType: "Both",
-      clr: "",
-      sealsInput: "",
-    });
+    setFormData(emptyForm());
     setSelectedDate(new Date());
     setAdulterantResults(allNegative());
     setDestCodeInput("");
@@ -568,7 +638,7 @@ const DispatchEntry = () => {
             </h1>
           </div>
           <div className="flex items-center gap-3">
-            <Button variant="outline" size="sm" onClick={handleOpenDispatchSummary} disabled={!formData.vlcId || summaryLoading} className="h-9 px-4 border-gray-200 text-gray-700 bg-white hover:bg-gray-50 rounded-xl font-medium shadow-sm">
+            <Button variant="outline" size="sm" onClick={() => handleOpenDispatchSummary()} disabled={!formData.vlcId || summaryLoading} className="h-9 px-4 border-gray-200 text-gray-700 bg-white hover:bg-gray-50 rounded-xl font-medium shadow-sm">
                <ClipboardList className="h-4 w-4 mr-2 text-indigo-500" />
                <span className="hidden sm:inline">Tanker Dispatch Summary</span>
                <span className="sm:hidden">Summary</span>
@@ -583,8 +653,41 @@ const DispatchEntry = () => {
         </div>
 
         {/* Form Card */}
-        <Card className="shadow-sm border border-gray-100 bg-white rounded-2xl overflow-hidden">
+        <Card
+          ref={formCardRef}
+          className={`shadow-sm border bg-white rounded-2xl overflow-hidden scroll-mt-4 ${editingEntry ? 'border-amber-300 ring-2 ring-amber-100' : 'border-gray-100'}`}
+        >
           <CardContent className="p-4 md:p-6 space-y-4 enter-nav-container">
+
+            {editingEntry && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="p-1.5 bg-amber-100 text-amber-700 rounded-lg shrink-0">
+                    <Pencil className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-amber-900">
+                      {t('editing_dispatch_entry', 'Editing dispatch entry')} #{editingEntry.id}
+                    </p>
+                    <p className="text-xs text-amber-700">
+                      {formatEntryDate(editingEntry.date)} · {formatEntryTime(editingEntry.time)}
+                      {editingEntry.vehicle_number ? ` · ${editingEntry.vehicle_number}` : ''}
+                      {' — '}{t('edit_dispatch_hint', 'Change any field, then press Update Entry to save.')}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={endEdit}
+                  className="h-9 px-4 shrink-0 border-amber-300 text-amber-800 bg-white hover:bg-amber-100 rounded-xl font-medium"
+                >
+                  <X className="h-4 w-4 mr-1.5" />
+                  {t('cancel_edit', 'Cancel Edit')}
+                </Button>
+              </div>
+            )}
 
             {/* Row 1: VLC Dropdown, Date and Time */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 md:gap-4">
@@ -1036,25 +1139,36 @@ const DispatchEntry = () => {
 
             {/* Buttons */}
             <div className="flex flex-col sm:flex-row justify-end gap-3 pt-4">
-              <Button
-                onClick={handleClear}
-                variant="outline"
-                className="h-10 px-5 text-sm font-semibold border-gray-200 text-gray-700 rounded-xl hover:bg-gray-50 hover:text-gray-900 transition-all shadow-sm"
-              >
-                <RefreshCcw className="h-4 w-4 mr-2 stroke-[2]" />
-                {t('clear_form')}
-              </Button>
+              {editingEntry ? (
+                <Button
+                  onClick={endEdit}
+                  variant="outline"
+                  className="h-10 px-5 text-sm font-semibold border-gray-200 text-gray-700 rounded-xl hover:bg-gray-50 hover:text-gray-900 transition-all shadow-sm"
+                >
+                  <X className="h-4 w-4 mr-2 stroke-[2]" />
+                  {t('cancel_edit', 'Cancel Edit')}
+                </Button>
+              ) : (
+                <Button
+                  onClick={handleClear}
+                  variant="outline"
+                  className="h-10 px-5 text-sm font-semibold border-gray-200 text-gray-700 rounded-xl hover:bg-gray-50 hover:text-gray-900 transition-all shadow-sm"
+                >
+                  <RefreshCcw className="h-4 w-4 mr-2 stroke-[2]" />
+                  {t('clear_form')}
+                </Button>
+              )}
               <Button
                 onClick={handleSubmit}
-                disabled={isLoading}
-                className="h-10 px-6 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl shadow-sm transition-all enter-field"
+                disabled={isLoading || isPutLoading}
+                className={`h-10 px-6 text-white text-sm font-semibold rounded-xl shadow-sm transition-all enter-field ${editingEntry ? 'bg-amber-600 hover:bg-amber-700' : 'bg-blue-600 hover:bg-blue-700'}`}
               >
-                {isLoading ? (
+                {isLoading || isPutLoading ? (
                   <Loader2 className="h-4 w-4 animate-spin mr-2" />
                 ) : (
                   <Save className="h-4 w-4 mr-2 stroke-[2]" />
                 )}
-                {t('submit_entry')}
+                {editingEntry ? t('update_entry', 'Update Entry') : t('submit_entry')}
               </Button>
             </div>
           </CardContent>
@@ -1217,7 +1331,7 @@ const DispatchEntry = () => {
                             type="button"
                             onClick={() => handleEditOpen(entry)}
                             className="inline-flex items-center justify-center h-7 w-7 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition-colors"
-                            title="Edit CLR & Seals"
+                            title={t('edit_entry', 'Edit entry')}
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -1291,117 +1405,6 @@ const DispatchEntry = () => {
           )}
         </DialogContent>
       </Dialog>
-      {/* Edit Dispatch Entry Sheet */}
-      <Sheet open={editSheetOpen} onOpenChange={setEditSheetOpen}>
-        <SheetContent side="right" className="bg-white w-full sm:max-w-md">
-          <SheetHeader className="pb-4 border-b border-gray-100">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 bg-indigo-50 rounded-xl">
-                <Pencil className="h-5 w-5 text-indigo-600" />
-              </div>
-              <div>
-                <SheetTitle className="text-lg font-bold text-gray-800">
-                  {t('edit_dispatch_entry', 'Edit Dispatch Entry')}
-                </SheetTitle>
-                <SheetDescription className="text-sm text-gray-500 mt-0.5">
-                  {editingEntry ? `Entry #${editingEntry.id} · ${formatEntryDate(editingEntry.date)}` : ''}
-                </SheetDescription>
-              </div>
-            </div>
-          </SheetHeader>
-
-          <div className="flex-1 space-y-5 p-4 overflow-y-auto">
-            {/* Read-only summary */}
-            {editingEntry && (
-              <div className="rounded-xl bg-gray-50 border border-gray-100 p-3 space-y-1 text-xs text-gray-600">
-                <div className="flex justify-between">
-                  <span className="font-semibold text-gray-500">Driver</span>
-                  <span className="font-medium text-gray-800">{editingEntry.driver_name}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="font-semibold text-gray-500">Vehicle</span>
-                  <span className="font-medium text-gray-800">{editingEntry.vehicle_number}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="font-semibold text-gray-500">Destination</span>
-                  <span className="font-medium text-gray-800">{editingEntry.destination_name}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="font-semibold text-gray-500">Liter / Weight</span>
-                  <span className="font-medium text-gray-800">{editingEntry.liter} L / {editingEntry.weight} Kg</span>
-                </div>
-              </div>
-            )}
-
-            {/* CLR */}
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold uppercase tracking-widest text-gray-600 flex items-center gap-2">
-                <Droplets className="h-3.5 w-3.5 text-sky-500 stroke-[1.5]" />
-                {t('clr', 'CLR')}
-                <span className="text-[10px] font-normal normal-case text-gray-400">({t('optional', 'Optional')})</span>
-              </Label>
-              <Input
-                type="number"
-                step="0.1"
-                placeholder="0.0"
-                value={editForm.clr}
-                onChange={(e) => setEditForm(prev => ({ ...prev, clr: e.target.value }))}
-                className="h-11 bg-gray-50/50 border-gray-200 rounded-xl text-sm font-semibold text-center shadow-sm"
-              />
-            </div>
-
-            {/* Seals */}
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold uppercase tracking-widest text-gray-600">
-                {t('seal_numbers', 'Seal Numbers')}
-                <span className="ml-2 text-[10px] font-normal normal-case text-gray-400">({t('optional_comma_separated', 'comma separated')})</span>
-              </Label>
-              <Input
-                type="text"
-                placeholder="e.g. A-1042, A-1043"
-                value={editForm.sealsInput}
-                onChange={(e) => setEditForm(prev => ({ ...prev, sealsInput: e.target.value }))}
-                className="h-11 bg-gray-50/50 border-gray-200 rounded-xl text-sm font-medium shadow-sm"
-              />
-              {parsedEditSeals.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {parsedEditSeals.map((seal, i) => (
-                    <span key={i} className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-violet-50 text-violet-700 border border-violet-200">
-                      {seal}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <SheetFooter className="border-t border-gray-100 p-4">
-            <div className="flex gap-3 w-full">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => { setEditSheetOpen(false); setEditingEntry(null); }}
-                className="flex-1 h-11 rounded-xl border-gray-200 text-gray-700 font-semibold"
-              >
-                {t('cancel', 'Cancel')}
-              </Button>
-              <Button
-                type="button"
-                onClick={handleEditSubmit}
-                disabled={isPutLoading}
-                className="flex-1 h-11 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold shadow-sm transition-all"
-              >
-                {isPutLoading ? (
-                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                ) : (
-                  <Save className="h-4 w-4 mr-2 stroke-[2]" />
-                )}
-                {t('save_changes', 'Save Changes')}
-              </Button>
-            </div>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
     </div>
   );
 };
