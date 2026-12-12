@@ -25,6 +25,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import SmsWebUsers from './SmsWebUsers';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -59,6 +60,7 @@ import {
   X,
 } from 'lucide-react';
 
+type Section = 'webUsers' | 'dairies';
 type View = 'access' | 'all';
 type BillingMode = 'prepaid' | 'postpaid';
 
@@ -93,6 +95,11 @@ const currentTerms = (d: SmsDairy): SmsAccessPayload => ({
 
 const SmsManagement: React.FC = () => {
   const { t } = useTranslation();
+
+  // Two separate things: web users' wallets pay for the SMS to VLC owners, and
+  // each dairy's own pack pays for the SMS to its farmers.
+  const [section, setSection] = useState<Section>('webUsers');
+  const [webUsersRefresh, setWebUsersRefresh] = useState(0);
 
   const [dairies, setDairies] = useState<SmsDairy[]>([]);
   const [loading, setLoading] = useState(false);
@@ -360,7 +367,7 @@ const SmsManagement: React.FC = () => {
               <p className="text-sm text-gray-500">
                 {t(
                   'sms_management_subtitle',
-                  'Which dairies get collection SMS, at what rate, and how big a pack'
+                  'Who gets SMS, and how many they have left'
                 )}
               </p>
             </div>
@@ -370,6 +377,7 @@ const SmsManagement: React.FC = () => {
             onClick={() => {
               fetchDairies();
               fetchProviderBalance();
+              setWebUsersRefresh((n) => n + 1);
             }}
             disabled={loading}
           >
@@ -378,6 +386,35 @@ const SmsManagement: React.FC = () => {
           </Button>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div className="inline-flex rounded-lg border border-slate-200 p-0.5">
+            {(['webUsers', 'dairies'] as Section[]).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setSection(s)}
+                className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                  section === s ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {s === 'webUsers'
+                  ? t('sms_section_web_users', 'Web users: VLC owner SMS')
+                  : t('sms_section_dairies', 'Dairies: farmer SMS')}
+              </button>
+            ))}
+          </div>
+          {section === 'webUsers' && (
+            <span className="text-sm text-gray-500" title={providerError || undefined}>
+              {t('sms_fast2sms_wallet', 'Fast2SMS wallet')}:{' '}
+              <span className="font-semibold text-gray-900">
+                {providerBalance === null ? '—' : formatRupees(providerBalance)}
+              </span>
+            </span>
+          )}
+        </div>
+
+        {section === 'webUsers' ? <SmsWebUsers refreshKey={webUsersRefresh} /> : (
+        <>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 mb-6">
           {summaryCard(
             t('sms_fast2sms_wallet', 'Fast2SMS wallet'),
@@ -569,6 +606,8 @@ const SmsManagement: React.FC = () => {
             </TableBody>
           </Table>
         </div>
+        </>
+        )}
       </div>
 
       {/* Give SMS / edit terms */}

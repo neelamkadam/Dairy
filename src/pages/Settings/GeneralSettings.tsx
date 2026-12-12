@@ -46,6 +46,7 @@ import SettingsLockGate from "@/components/SettingsLockGate";
 import { SectionCard, SectionHeader, VariesBadge } from "./SettingsSection";
 import BillHeadsCard from "./BillHeadsCard";
 import SessionsCard from "./SessionsCard";
+import SmsWalletCard from "./SmsWalletCard";
 
 // ─── Module-level sub-components (must be outside GeneralSettings to keep
 //     stable references across re-renders — prevents input focus loss) ─────────
@@ -659,6 +660,8 @@ const GeneralSettings = () => {
         <CompanyProfileCard />
 
         <SessionsCard />
+
+        <SmsWalletCard />
 
         {/* Row 1: Language + VLC + System Toggles */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
