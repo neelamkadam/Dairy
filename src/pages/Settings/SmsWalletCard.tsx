@@ -6,14 +6,16 @@ import { MessageSquare, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import { smsWalletApi, type MySmsWallet } from "@/services/smsWalletApi";
+import { smsWalletApi, type MySmsWallet, type SmsShop } from "@/services/smsWalletApi";
 import { LOW_SMS } from "@/utils/smsWallet";
 import { formatCount } from "@/utils/smsAccess";
+import BuySms from "./BuySms";
 import { SectionCard, SectionHeader } from "./SettingsSection";
 
 // The account's SMS wallet: ON/OFF and SMS left. It pays for the SMS a VLC's owner
-// gets after the analyser step; NeoDairy adds SMS from the admin panel. One wallet for
-// the whole account, so it saves on its own rather than with the VLC settings.
+// gets after the analyser step. SMS are bought here online, or NeoDairy adds them from the
+// admin panel. One wallet for the whole account, so it saves on its own rather than with
+// the VLC settings.
 
 const messageOf = (error: unknown) =>
   (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
@@ -21,6 +23,7 @@ const messageOf = (error: unknown) =>
 const SmsWalletCard = () => {
   const { t } = useTranslation();
   const [wallet, setWallet] = useState<MySmsWallet | null>(null);
+  const [shop, setShop] = useState<SmsShop | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -28,8 +31,13 @@ const SmsWalletCard = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { data } = await smsWalletApi.getMine();
+      const [{ data }, shopNow] = await Promise.all([
+        smsWalletApi.getMine(),
+        // Without it only the Buy SMS button is missing
+        smsWalletApi.getShop().then((res) => res.data.data, () => null),
+      ]);
       setWallet(data.data);
+      setShop(shopNow);
       setError(null);
     } catch (err) {
       // 401: this login ended, and the browser is on its way to the login page
@@ -59,6 +67,7 @@ const SmsWalletCard = () => {
 
   const left = wallet?.sms_left ?? 0;
   const on = Boolean(wallet?.is_active && wallet?.sms_on);
+  const canShop = Boolean(shop?.enabled) && wallet?.is_active !== false;
 
   return (
     <SectionCard>
@@ -82,7 +91,9 @@ const SmsWalletCard = () => {
 
         {!error && wallet && !wallet.has_wallet && (
           <p className="text-sm text-gray-600">
-            {t("sms_not_started", "SMS is not started for your account. Contact NeoDairy to buy SMS.")}
+            {canShop
+              ? t("sms_not_started_buy", "SMS is not started for your account. Buy SMS to start.")
+              : t("sms_not_started", "SMS is not started for your account. Contact NeoDairy to buy SMS.")}
           </p>
         )}
 
@@ -127,9 +138,13 @@ const SmsWalletCard = () => {
               </p>
             ) : left <= LOW_SMS && (
               <p className={cn("text-xs", left <= 0 ? "text-red-600" : "text-amber-700")}>
-                {left <= 0
-                  ? t("sms_wallet_empty", "No SMS left, so nothing is being sent. Contact NeoDairy to buy more.")
-                  : t("sms_wallet_low", "SMS are running low. Contact NeoDairy to buy more.")}
+                {canShop
+                  ? left <= 0
+                    ? t("sms_wallet_empty_buy", "No SMS left, so nothing is being sent. Buy SMS to start again.")
+                    : t("sms_wallet_low_buy", "SMS are running low. Buy more so they don't stop.")
+                  : left <= 0
+                    ? t("sms_wallet_empty", "No SMS left, so nothing is being sent. Contact NeoDairy to buy more.")
+                    : t("sms_wallet_low", "SMS are running low. Contact NeoDairy to buy more.")}
               </p>
             )}
             <p className="text-xs text-gray-400">
@@ -142,6 +157,8 @@ const SmsWalletCard = () => {
             </p>
           </>
         )}
+
+        {!error && wallet && canShop && shop && <BuySms shop={shop} onBought={load} />}
       </div>
     </SectionCard>
   );

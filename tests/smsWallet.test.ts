@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { changeError, matchesWebUser, walletStatus } from "@/utils/smsWallet";
+import { changeError, matchesWebUser, packError, walletStatus, withGst } from "@/utils/smsWallet";
+import { razorpayContact } from "@/utils/razorpay";
 import type { WebUserSms } from "@/services/smsWalletApi";
 
 const user = (overrides: Partial<WebUserSms> = {}): WebUserSms => ({
@@ -54,4 +55,26 @@ it("search matches name, mobile and email", () => {
   expect(matchesWebUser(user(), "bansi")).toBe(true);
   expect(matchesWebUser(user(), "90000")).toBe(true);
   expect(matchesWebUser(user({ email: null }), "pune")).toBe(false);
+});
+
+describe("selling SMS online", () => {
+  it("a pack needs a whole number of SMS and at least 1 rupee", () => {
+    expect(packError({ count: "1000", price: "300" })).toBeNull();
+    expect(packError({ count: "", price: "300" })).not.toBeNull();
+    expect(packError({ count: "0", price: "300" })).not.toBeNull();
+    expect(packError({ count: "1000", price: "" })).not.toBeNull();
+    expect(packError({ count: "1000", price: "0.5" })).not.toBeNull();
+    expect(packError({ count: "1000", price: "3.0.0" })).not.toBeNull();
+  });
+
+  it("works out GST to the paisa, the same as the server", () => {
+    expect(withGst(300, 18)).toEqual({ gst: 54, total: 354 });
+    expect(withGst(300.1, 18)).toEqual({ gst: 54.02, total: 354.12 });
+  });
+
+  it("gives Razorpay a +91 number, or nothing", () => {
+    expect(razorpayContact("9000000007")).toBe("+919000000007");
+    expect(razorpayContact("+91 90000-00007")).toBe("+919000000007");
+    expect(razorpayContact("12345")).toBe("");
+  });
 });

@@ -5,6 +5,7 @@ import { History, Loader2, Plus, Search, Wallet } from 'lucide-react';
 import { smsWalletApi, WebUserSms, WebUserSmsHistory } from '@/services/smsWalletApi';
 import { ChangeForm, changeError, matchesWebUser, walletStatus } from '@/utils/smsWallet';
 import { formatCount, formatRupees } from '@/utils/smsAccess';
+import SmsPacks from './SmsPacks';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -20,8 +21,8 @@ import {
 } from '@/components/ui/dialog';
 
 // Admin -> SMS Management -> Web users. Each web user account has an SMS wallet that
-// pays for the SMS sent to a VLC's owner after the analyser step. They pay us, and the
-// SMS are added here by hand.
+// pays for the SMS sent to a VLC's owner after the analyser step. They buy SMS online
+// (SmsPacks), or pay us another way and the SMS are added here by hand.
 
 const COUNTS = [500, 1000, 2000, 5000];
 const EMPTY_FORM: ChangeForm & { reference: string } = {
@@ -135,6 +136,8 @@ const SmsWebUsers: React.FC<{ refreshKey: number }> = ({ refreshKey }) => {
 
   return (
     <>
+      <SmsPacks refreshKey={refreshKey} />
+
       <div className="flex flex-wrap items-center gap-4 mb-6">
         <div className="relative max-w-sm w-full">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
@@ -185,7 +188,7 @@ const SmsWebUsers: React.FC<{ refreshKey: number }> = ({ refreshKey }) => {
                     <TableCell>
                       <div className="font-medium text-gray-900">{userLabel(u)}</div>
                       <div className="text-xs text-gray-500">
-                        {[u.mobile_number, u.email].filter(Boolean).join(' · ')}
+                        {[`#${u.web_user_id}`, u.mobile_number, u.email].filter(Boolean).join(' · ')}
                       </div>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{formatCount(u.vlc_count)}</TableCell>

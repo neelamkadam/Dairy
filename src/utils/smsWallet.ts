@@ -36,6 +36,21 @@ export function changeError(form: ChangeForm, smsLeft: number): string | null {
   return form.remark.trim() === "" ? "Say why the SMS are being removed" : null;
 }
 
+/** What is wrong with an online pack, or null when it can be saved. */
+export function packError({ count, price }: { count: string; price: string }): string | null {
+  const sms = Number(count);
+  if (!Number.isInteger(sms) || sms <= 0) return "Enter how many SMS, as a whole number";
+  // Razorpay takes no payment below 1 rupee
+  return Number(price) >= 1 ? null : "Enter the price, at least ₹1";
+}
+
+/** GST and total of a price in rupees, in whole paise like the server works it out. */
+export function withGst(price: number, gstPercent: number): { gst: number; total: number } {
+  const paise = Math.round(price * 100);
+  const gst = Math.round((paise * gstPercent) / 100);
+  return { gst: gst / 100, total: (paise + gst) / 100 };
+}
+
 export function matchesWebUser(user: WebUserSms, term: string): boolean {
   const q = term.trim().toLowerCase();
   if (!q) return true;
