@@ -12,6 +12,8 @@ import { useVlcNumbering } from "@/utils/vlcSectionLabel";
 import { userApi, Farmer } from "@/services/userApi";
 import { userApi as reportsUserApi } from "@/services/reportsApi";
 import { ccCollectionApi } from "@/services/ccCollectionApi";
+import { settingsApi } from "@/services/settingsApi";
+import { captureTimeLabel } from "@/utils/collectionCaptures";
 import { normalizeFarmerId } from "@/utils/farmerIdUtils";
 import { toast } from "react-toastify";
 import { cn } from "@/lib/utils";
@@ -49,6 +51,10 @@ const WeightCollection = () => {
   const [fetchingFarmer, setFetchingFarmer] = useState(false);
   const [recentEntries, setRecentEntries] = useState<any[]>([]);
   const [isDuplicate, setIsDuplicate] = useState(false);
+  // Each weighing session is its own sample and, once tested, its own
+  // collection. A second one for a farmer's milk in the same shift is allowed
+  // when the VLC allows multiple collections (General Settings).
+  const [allowsAnotherWeighing, setAllowsAnotherWeighing] = useState(false);
   const [allowedTypes, setAllowedTypes] = useState<('Cow' | 'Buffalo')[]>(['Cow', 'Buffalo']);
   const [allFarmers, setAllFarmers] = useState<any[]>([]);
   const [successModalOpen, setSuccessModalOpen] = useState(false);
@@ -85,6 +91,20 @@ const WeightCollection = () => {
       fetchAllFarmers();
     }
   }, [selectedBranch, date, shift]);
+
+  useEffect(() => {
+    if (!selectedBranch) return;
+    let cancelled = false;
+    settingsApi.get(selectedBranch.toString())
+      .then(({ data }) => {
+        if (!cancelled) setAllowsAnotherWeighing(Number(data?.data?.multiple_modal) === 1);
+      })
+      .catch((error) => {
+        console.error("Error fetching settings:", error);
+        if (!cancelled) setAllowsAnotherWeighing(false);
+      });
+    return () => { cancelled = true; };
+  }, [selectedBranch]);
 
   const fetchAllFarmers = async () => {
     if (!selectedBranch) return;
@@ -158,6 +178,20 @@ const WeightCollection = () => {
         const hasCow = farmerCollections.some(e => e.type.toLowerCase() === 'cow');
         const hasBuffalo = farmerCollections.some(e => e.type.toLowerCase() === 'buffalo');
 
+        // Multiple collections allowed: a farmer whose milk is weighed already
+        // stays on screen, and Submit asks before saving another weighing.
+        if (allowsAnotherWeighing) {
+          if (farmer.milkType === 'Cow' || farmer.milkType === 'Buffalo') {
+            setAllowedTypes([farmer.milkType]);
+            setMilkType(farmer.milkType);
+          } else {
+            setAllowedTypes(['Cow', 'Buffalo']);
+            // The milk not weighed yet, if one is left.
+            setMilkType(hasCow && !hasBuffalo ? 'Buffalo' : 'Cow');
+          }
+          return;
+        }
+
         if (farmer.milkType === 'Cow') {
           if (hasCow) {
             toast.info("Collection already taken for Cow", {
@@ -227,6 +261,26 @@ const WeightCollection = () => {
     if (!sampleId) {
       toast.error("Sample ID is required");
       return;
+    }
+
+    // This farmer's milk of this type already weighed in this shift.
+    const normalizedFarmerId = normalizeFarmerId(farmerIdInput);
+    const weighedAlready = recentEntries.filter(entry =>
+      normalizeFarmerId(entry.farmer_id) === normalizedFarmerId &&
+      String(entry.type).toLowerCase() === milkType.toLowerCase()
+    );
+    if (weighedAlready.length > 0) {
+      if (!allowsAnotherWeighing) {
+        toast.error(`Collection already taken for ${milkType}`);
+        return;
+      }
+      const done = weighedAlready
+        .map(entry => `Sample ${entry.sample_id} (${entry.quantity}L${captureTimeLabel(entry) ? `, ${captureTimeLabel(entry)}` : ''})`)
+        .join(', ');
+      const confirmed = window.confirm(
+        `${milkType} milk of this farmer is already weighed in the ${shift} shift: ${done}.\n\nSave this as a separate weighing with its own sample?`
+      );
+      if (!confirmed) return;
     }
 
     setLoading(true);

@@ -43,6 +43,7 @@ import {
 import { collectionApi, AntibioticStatusResponse } from "@/services/collectionApi";
 import { cn } from "@/lib/utils";
 import { useTranslation } from 'react-i18next';
+import { captureTimeLabel, editedLabel } from "@/utils/collectionCaptures";
 
 const ShiftReports:React.FC = () => {
   const { i18n } = useTranslation();
@@ -481,7 +482,16 @@ const ShiftReports:React.FC = () => {
                 className="hover:bg-slate-50 bg-white border-b border-slate-200"
               >
                 <TableCell className="font-medium border-r border-slate-200 last:border-r-0">{record.code}</TableCell>
-                <TableCell className="font-medium border-r border-slate-200 last:border-r-0 text-left">{farmersMap[record.code] || "-"}</TableCell>
+                <TableCell className="font-medium border-r border-slate-200 last:border-r-0 text-left">
+                  {farmersMap[record.code] || "-"}
+                  {/* One row per capture: when it was taken, and if it was corrected. */}
+                  {(captureTimeLabel({ created_at: record.time }) || editedLabel({ created_at: record.time, edited_at: record.edited_at })) && (
+                    <div className="text-[11px] font-normal text-slate-500">
+                      {captureTimeLabel({ created_at: record.time })}
+                      {editedLabel({ created_at: record.time, edited_at: record.edited_at }) && <span className="ml-1 font-semibold text-orange-600">{editedLabel({ created_at: record.time, edited_at: record.edited_at })}</span>}
+                    </div>
+                  )}
+                </TableCell>
                 <TableCell className="font-medium border-r border-slate-200 last:border-r-0">{record.type}</TableCell>
                 <TableCell className="font-medium border-r border-slate-200 last:border-r-0">{record.quantity}</TableCell>
                 <TableCell className="font-medium border-r border-slate-200 last:border-r-0">{record.fat}</TableCell>

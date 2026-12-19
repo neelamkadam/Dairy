@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { calculateSNFFromFatAndCLR, calculateCLRFromFatAndSNF } from "@/utils/milkCalculations";
+import { weighingIsTested } from "@/utils/collectionCaptures";
 
 const AnalyserCollection = () => {
   const { t } = useTranslation();
@@ -180,16 +181,27 @@ const AnalyserCollection = () => {
       const response = await ccCollectionApi.get(payload);
       if (response.success && response.data) {
         const records = Array.isArray(response.data) ? response.data : [response.data];
-        // Check both the is_completed flag and the finalized logs sidebar
-        const nonFinalized = records.filter(r => {
-          const isDoneInLogs = recentFullCollections.some(finalized => 
-            String(finalized.cc_collection_id) === String(r.id) ||
-            (finalized.farmer_id === r.farmer_id && 
-             Math.abs(parseFloat(finalized.quantity) - parseFloat(r.quantity)) < 0.01 && 
-             finalized.type.toLowerCase() === r.type.toLowerCase())
-          );
-          return !isDoneInLogs && !r.is_completed;
-        });
+        // Collections some weighing of this shift was tested into. Only needed
+        // for weighings with no link (tested before links existed).
+        let linkedCollectionIds = new Set<string>();
+        if (records.some((r: any) => r.collection_id == null)) {
+          try {
+            const shiftWeighings = await ccCollectionApi.getAll({ dairy_id: selectedBranch, date, shift });
+            linkedCollectionIds = new Set(
+              (shiftWeighings?.data ?? [])
+                .map((w: any) => w.collection_id)
+                .filter((id: any) => id !== null && id !== undefined)
+                .map(String)
+            );
+          } catch (error) {
+            console.error("Could not load the shift's weighings:", error);
+          }
+        }
+        // Each weighing session is its own sample, so a farmer can have two:
+        // only those not yet tested into a collection are offered.
+        const nonFinalized = records.filter((r: any) =>
+          !r.is_completed && !weighingIsTested(r, recentFullCollections, linkedCollectionIds)
+        );
         
         if (nonFinalized.length === 0) {
           if (records.length > 0) {

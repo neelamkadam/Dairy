@@ -1,6 +1,7 @@
 import type { BillHeadConfig } from "@/utils/billHeads";
 import { printedBonusRate, printedCharges, printedNetPayable, printedNewHeadRows, sevaShulakLabel } from "./billHeadsPrint";
 import { netPayableOf } from "@/utils/billHeads";
+import { addShiftPoursTogether } from "@/utils/collectionCaptures";
 
 export interface FarmerBillData {
   date: string;
@@ -1106,6 +1107,28 @@ export const generateTemplateDetailedHorizontal = (templateData: Template2Data, 
     Buffalo?: { morning?: FarmerBillData, evening?: FarmerBillData }
   }>();
   
+  // A shift's captures (each pour is its own row since December 2026) make
+  // one line, as in the other formats: litres and amount added, FAT, SNF,
+  // CLR and rate averaged by litres. A shift with one row reads as before.
+  const addToSlot = (slot: FarmerBillData | undefined, item: FarmerBillData): FarmerBillData => {
+    if (!slot) return { ...item };
+    const before = Number(slot.liters || 0);
+    const added = Number(item.liters || 0);
+    const liters = before + added;
+    const byLitres = (key: 'fat' | 'snf' | 'clr' | 'rate') => liters > 0
+      ? (Number(slot[key] || 0) * before + Number(item[key] || 0) * added) / liters
+      : Number(item[key] || 0);
+    return {
+      ...slot,
+      liters,
+      amount: Number(slot.amount || 0) + Number(item.amount || 0),
+      fat: byLitres('fat'),
+      snf: byLitres('snf'),
+      clr: byLitres('clr'),
+      rate: byLitres('rate'),
+    };
+  };
+
   templateData.data.forEach(item => {
     const itemDate = new Date(item.date);
     const dateStr = itemDate.toLocaleDateString("en-GB");
@@ -1117,8 +1140,8 @@ export const generateTemplateDetailedHorizontal = (templateData: Template2Data, 
     const dayData = groupedData.get(dateStr)!;
     if (!dayData[mType]) dayData[mType] = {};
     
-    if (item.shift === 'Morning') dayData[mType]!.morning = item;
-    else dayData[mType]!.evening = item;
+    if (item.shift === 'Morning') dayData[mType]!.morning = addToSlot(dayData[mType]!.morning, item);
+    else dayData[mType]!.evening = addToSlot(dayData[mType]!.evening, item);
   });
 
   const hasCow = (templateData.renderOnly === 'Cow' || !templateData.renderOnly) && templateData.data.some(d => d.type === 'Cow');
@@ -1561,14 +1584,22 @@ export const generateTemplate3Farmers = (templateData: Template3Data, language: 
     if (!farmer) return '<div class="invoice-container" style="visibility: hidden;"></div>';
 
     let tableRows = '';
-    const sortedCollections = [...farmer.collections].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
-    const groupedByDate: { [key: string]: { Morning?: BillCollection, Evening?: BillCollection } } = {};
+    // One line per shift: a shift's pours of the same milk added together
+    // (each pour is its own row since December 2026).
+    const sortedCollections = addShiftPoursTogether(
+      [...farmer.collections].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()),
+      (c) => new Date(c.created_at).toLocaleDateString("en-GB"),
+    );
+    // Each milk of a shift keeps its own line: a farmer who pours cow AND
+    // buffalo milk in one shift gets both printed (the second one used to
+    // replace the first).
+    const groupedByDate: { [key: string]: { Morning: BillCollection[], Evening: BillCollection[] } } = {};
     
     sortedCollections.forEach(c => {
       const date = new Date(c.created_at).toLocaleDateString("en-GB");
-      if (!groupedByDate[date]) groupedByDate[date] = {};
-      if (c.shift === 'Morning') groupedByDate[date].Morning = c;
-      if (c.shift === 'Evening') groupedByDate[date].Evening = c;
+      if (!groupedByDate[date]) groupedByDate[date] = { Morning: [], Evening: [] };
+      if (c.shift === 'Morning') groupedByDate[date].Morning.push(c);
+      if (c.shift === 'Evening') groupedByDate[date].Evening.push(c);
     });
 
     const sortedDates = Object.keys(groupedByDate).sort((a, b) => {
@@ -1577,28 +1608,25 @@ export const generateTemplate3Farmers = (templateData: Template3Data, language: 
       return new Date(yearA, monthA - 1, dayA).getTime() - new Date(yearB, monthB - 1, dayB).getTime();
     });
 
+    // A shift's lines: one per milk, or one empty line when nothing was poured
+    const shiftRows = (milks: BillCollection[], firstDate: string, shiftLabel: string) => {
+      const shiftLines: (BillCollection | undefined)[] = milks.length ? milks : [undefined];
+      shiftLines.forEach((m, i) => {
+        tableRows += `<tr><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none;">${i === 0 ? firstDate : ''}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: center;">${shiftLabel}</td>`;
+        if (m) {
+          tableRows += `<td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: center;">${m.type ? m.type[0] : '-'}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.quantity).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.fat).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.snf).toFixed(1)}</td>${!templateData.hideRateAmount ? `<td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.rate).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.amount).toFixed(0)}</td>` : ''}`;
+        } else {
+          tableRows += `<td colspan="${!templateData.hideRateAmount ? 6 : 4}"></td>`;
+        }
+        tableRows += `</tr>`;
+      });
+    };
+
     sortedDates.forEach(date => {
       const dayData = groupedByDate[date];
-      
-      // Morning
-      tableRows += `<tr><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none;">${date}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: center;">${labels.morningShort}</td>`;
-      if (dayData.Morning) {
-        const m = dayData.Morning;
-        tableRows += `<td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: center;">${m.type ? m.type[0] : '-'}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.quantity).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.fat).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.snf).toFixed(1)}</td>${!templateData.hideRateAmount ? `<td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.rate).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(m.amount).toFixed(0)}</td>` : ''}`;
-      } else {
-        tableRows += `<td colspan="${!templateData.hideRateAmount ? 6 : 4}"></td>`;
-      }
-      tableRows += `</tr>`;
-
-      // Evening
-      tableRows += `<tr><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none;"></td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: center;">${labels.eveningShort}</td>`;
-      if (dayData.Evening) {
-        const e = dayData.Evening;
-        tableRows += `<td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: center;">${e.type ? e.type[0] : '-'}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(e.quantity).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(e.fat).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(e.snf).toFixed(1)}</td>${!templateData.hideRateAmount ? `<td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(e.rate).toFixed(1)}</td><td style="padding: 2px 4px; border-left: none; border-right: none; border-top: none; border-bottom: none; text-align: right;">${Number(e.amount).toFixed(0)}</td>` : ''}`;
-      } else {
-        tableRows += `<td colspan="${!templateData.hideRateAmount ? 6 : 4}"></td>`;
-      }
-      tableRows += `</tr>`;
+      // The date is printed once, on the day's first morning line
+      shiftRows(dayData.Morning, date, labels.morningShort);
+      shiftRows(dayData.Evening, '', labels.eveningShort);
     });
 
     const summary = farmer.collections_summary;

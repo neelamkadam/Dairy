@@ -1,5 +1,6 @@
 import type { BillHeadConfig } from "@/utils/billHeads";
 import { printedBonusRate, printedCharges, printedNewHeadRows, sevaShulakLabel } from "./billHeadsPrint";
+import { addShiftPoursTogether } from "@/utils/collectionCaptures";
 
 export interface BillCollection {
   id: number;
@@ -237,8 +238,10 @@ export const generateFarmer2PerPage = (templateData: Template2PerPageData): stri
     const toDate = new Date(parseInt(toDateParts[2]), parseInt(toDateParts[1]) - 1, parseInt(toDateParts[0]));
 
     // Create a map with date_shift_type as key for quick lookup
+    // One line per shift: a shift's pours of the same milk added together
+    // (each pour is its own row since December 2026).
     const collectionMap = new Map();
-    farmer.collections.forEach((c) => {
+    addShiftPoursTogether(farmer.collections, (c) => new Date(c.created_at).toLocaleDateString("en-GB")).forEach((c) => {
       const date = new Date(c.created_at).toLocaleDateString("en-GB");
       const key = `${date}_${c.shift}_${(c.type || '').toLowerCase().trim()}`;
       collectionMap.set(key, c);

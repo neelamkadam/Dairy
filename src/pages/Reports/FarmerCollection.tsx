@@ -44,6 +44,7 @@ import {
   buildFarmerCollectionSummary,
   fetchFarmerCommissions,
 } from "@/utils/farmerCollectionSummary";
+import { editedLabel } from "@/utils/collectionCaptures";
 
 const FarmerCollection = () => {
   const { t } = useTranslation();
@@ -577,6 +578,10 @@ const FarmerCollection = () => {
                         </td>
                         <td className="border border-gray-300 px-4 py-2 whitespace-nowrap">
                           {format(new Date(row.created_at), "hh:mm a")}
+                          {/* One row per capture; one corrected by hand says when. */}
+                          {editedLabel(row) && (
+                            <div className="text-xs font-semibold text-orange-600">{editedLabel(row)}</div>
+                          )}
                         </td>
                         <td className="border border-gray-300 px-4 py-2">
                           {row.vlc_id ?? ""}

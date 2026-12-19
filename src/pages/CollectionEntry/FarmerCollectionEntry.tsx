@@ -44,6 +44,7 @@ import {
 import { settingsApi } from "@/services/settingsApi";
 import BulkCollectionUpload from "@/pages/Collection/BulkCollectionUpload";
 import { VLCDropdown } from "@/components/ui/vlc-dropdown";
+import { captureSummary, captureTimeLabel, capturesOfType, editedLabel } from '@/utils/collectionCaptures';
 
 interface Collection {
   id: number;
@@ -94,6 +95,9 @@ const FarmerCollectionEntry = () => {
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [isMultipleMode, setIsMultipleMode] = useState(false);
+  // Every pour is its own capture. With more than one of this milk in the
+  // shift, Modify and Delete first list them so the user picks which one.
+  const [capturePick, setCapturePick] = useState<'modify' | 'delete' | null>(null);
   const [loading, setLoading] = useState(false);
   const [recentCollections, setRecentCollections] = useState<Collection[]>([]);
   const farmerIdInputRef = useRef<HTMLInputElement>(null);
@@ -407,77 +411,33 @@ const FarmerCollectionEntry = () => {
       const time = new Date().toLocaleTimeString('en-IN', { hour12: false });
       const dateStr = format(date, 'yyyy-MM-dd');
 
-      let payload: CollectionPayload;
-
       console.log('📝 Preparing payload:', { isMultipleMode, editingId, existingCollections: existingCollections.length });
 
-      if (isMultipleMode && existingCollections.length > 0) {
-        // Multiple collection: merge with existing using weighted average
-        const existing = existingCollections.find(c => (c.type || c.milkType) === milkType);
-        console.log('🔄 Multiple mode - existing:', existing);
-        if (existing) {
-          const existingQty = parseFloat(existing.quantity?.toString() || existing.qty?.toString() || '0');
-          const newQty = parseFloat(quantity);
-          const totalQty = existingQty + newQty;
+      // Every pour is its own capture: a multiple collection is saved as a new
+      // entry beside the farmer's earlier ones, not added into them. Only
+      // Modify (editingId) changes a saved capture, the one picked for it.
+      const payload: any = {
+        farmer_id: farmerId,
+        dairy_id: selectedBranch,
+        type: milkType,
+        quantity: parseFloat(quantity),
+        fat: parseFloat(fat),
+        snf: parseFloat(snf),
+        clr: parseFloat(clr),
+        water: water ? parseFloat(water) : undefined,
+        rate: parseFloat(rate),
+        amount: amount,
+        shift: shift,
+        date: `${dateStr} ${time}`,
+        ...(copiedValuesRef.current && { values_copied: 1 }),
+      };
 
-          const existingFat = parseFloat(existing.fat.toString());
-          const newFat = parseFloat(fat);
-          const weightedFat = ((existingFat * existingQty) + (newFat * newQty)) / totalQty;
-
-          const existingSnf = parseFloat(existing.snf.toString());
-          const newSnf = parseFloat(snf);
-          const weightedSnf = ((existingSnf * existingQty) + (newSnf * newQty)) / totalQty;
-
-          const existingAmt = parseFloat((existing as any).amount?.toString() || '0');
-          const totalAmount = existingAmt + amount;
-
-          // Recalculate CLR from weighted averages
-          const weightedClr = calculateCLRFromFatAndSNF(weightedFat.toString(), weightedSnf.toString());
-
-          let payload: any = {
-            farmer_id: farmerId,
-            dairy_id: selectedBranch,
-            type: milkType,
-            quantity: totalQty,
-            fat: parseFloat(weightedFat.toFixed(2)),
-            snf: parseFloat(weightedSnf.toFixed(2)),
-            clr: parseFloat(weightedClr),
-            rate: parseFloat(rate),
-            amount: totalAmount,
-            shift: shift,
-            date: `${dateStr} ${time}`,
-            // A top-up averaged with copied values is no longer an analyser reading.
-            ...(copiedValuesRef.current && { values_copied: 1 }),
-          };
-
-          await collectionApi.update(existing.id, payload);
-          toast.success(t('collections_merged_successfully'));
-          setIsMultipleMode(false);
-        }
+      if (editingId) {
+        await collectionApi.update(editingId, payload);
+        toast.success(t('collection_updated_successfully'));
       } else {
-        let payload: any = {
-          farmer_id: farmerId,
-          dairy_id: selectedBranch,
-          type: milkType,
-          quantity: parseFloat(quantity),
-          fat: parseFloat(fat),
-          snf: parseFloat(snf),
-          clr: parseFloat(clr),
-          water: water ? parseFloat(water) : undefined,
-          rate: parseFloat(rate),
-          amount: amount,
-          shift: shift,
-          date: `${dateStr} ${time}`,
-          ...(copiedValuesRef.current && { values_copied: 1 }),
-        };
-
-        if (editingId) {
-          await collectionApi.update(editingId, payload);
-          toast.success(t('collection_updated_successfully'));
-        } else {
-          await collectionApi.create(payload);
-          toast.success(t('collection_created_successfully'));
-        }
+        await collectionApi.create(payload);
+        toast.success(t('collection_created_successfully'));
       }
 
       resetForm();
@@ -630,15 +590,21 @@ const FarmerCollectionEntry = () => {
     toast.info(t('enter_new_collection_details'));
   };
 
+  /** The farmer's captures of the selected milk in this shift, oldest first. */
+  const capturesOfSelectedType = () => capturesOfType(existingCollections as any[], milkType) as Collection[];
+
   const handleModify = () => {
-    console.log('🔧 Modify clicked, looking for:', milkType);
-    console.log('Existing collections:', existingCollections);
-    const existing = existingCollections.find(c => {
-      const cType = c.type || c.milkType;
-      console.log('Checking collection type:', cType, 'vs', milkType);
-      return cType === milkType;
-    });
-    console.log('Found existing:', existing);
+    const captures = capturesOfSelectedType();
+    // More than one pour: the user picks which one to correct.
+    if (captures.length > 1) {
+      setCapturePick('modify');
+      return;
+    }
+    modifyCapture(captures[0]);
+  };
+
+  /** Load one capture into the form to correct it. */
+  const modifyCapture = (existing: Collection | undefined) => {
     if (existing) {
       const qtyVal = existing.quantity || existing.qty || 0;
       const amtVal = typeof (existing as any).amount === 'number' ? (existing as any).amount : parseFloat((existing as any).amount?.toString() || '0');
@@ -657,14 +623,37 @@ const FarmerCollectionEntry = () => {
       setMilkType((existing.type || existing.milkType) as 'Cow' | 'Buffalo');
       console.log('✅ Form populated with existing values');
     }
+    setCapturePick(null);
     setShowModal(false);
   };
 
   const handleDelete = async () => {
-    const existing = existingCollections.find(c => c.type === milkType);
+    const captures = capturesOfSelectedType();
+    // More than one pour: the user picks which one to delete.
+    if (captures.length > 1) {
+      setCapturePick('delete');
+      return;
+    }
+    await deleteCapture(captures[0]);
+  };
+
+  /**
+   * Delete one capture; the farmer's other pours in the shift stay. Asks
+   * first, naming the pour: a delete cannot be undone. Cancel leaves the
+   * dialog as it was (the list, or the four choices).
+   */
+  const deleteCapture = async (existing: Collection | undefined) => {
     if (existing) {
+      const question = [
+        t('confirm_delete_capture', { defaultValue: 'Delete this entry?' }),
+        captureSummary(existing as any),
+        '',
+        t('cannot_be_undone', { defaultValue: 'This cannot be undone.' }),
+      ].join('\n');
+      if (!window.confirm(question)) return;
       try {
         await collectionApi.delete(existing.id);
+        setCapturePick(null);
         toast.success(t('collection_deleted_successfully'));
         setShowModal(false);
         resetForm();
@@ -676,6 +665,11 @@ const FarmerCollectionEntry = () => {
       }
     }
   };
+
+  // The pick list belongs to the dialog: closed, it starts from the choices again.
+  useEffect(() => {
+    if (!showModal) setCapturePick(null);
+  }, [showModal]);
 
   const handleMilkTypeChange = (type: 'Cow' | 'Buffalo') => {
     // If we're in editing mode, allow changing milk type freely
@@ -1171,9 +1165,18 @@ const FarmerCollectionEntry = () => {
                                 {milkTypeVal} | {qtyVal.toFixed(1)}L | FAT: {collection.fat}% | SNF: {collection.snf}%
                               </div>
                             </div>
-                            <span className="font-semibold text-sm text-green-600">
-                              ₹{amountVal.toFixed(2)}
-                            </span>
+                            <div className="text-right">
+                              <span className="font-semibold text-sm text-green-600">
+                                ₹{amountVal.toFixed(2)}
+                              </span>
+                              {/* Each pour is its own capture, with its time and, if corrected, when. */}
+                              {captureTimeLabel(collection as any) && (
+                                <div className="text-xs text-gray-500">{captureTimeLabel(collection as any)}</div>
+                              )}
+                              {editedLabel(collection as any) && (
+                                <div className="text-xs font-semibold text-orange-600">{editedLabel(collection as any)}</div>
+                              )}
+                            </div>
                           </div>
                           {index < recentCollections.length - 1 && <hr className="border-gray-100" />}
                         </div>
@@ -1209,6 +1212,33 @@ const FarmerCollectionEntry = () => {
                 </p>
               </div>
 
+              {capturePick ? (
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-gray-700">
+                  {capturePick === 'modify'
+                    ? t('which_entry_to_modify', { defaultValue: 'Which entry do you want to modify?' })
+                    : t('which_entry_to_delete', { defaultValue: 'Which entry do you want to delete?' })}
+                </p>
+                <div className="grid grid-cols-1 gap-2 max-h-72 overflow-y-auto">
+                  {capturesOfSelectedType().map((capture) => (
+                    <Button
+                      key={capture.id}
+                      onClick={() => (capturePick === 'modify' ? modifyCapture(capture) : deleteCapture(capture))}
+                      variant="outline"
+                      className={`h-auto py-2 flex flex-col items-start ${capturePick === 'delete' ? 'border-red-400' : 'border-blue-400'}`}
+                    >
+                      <span className="font-semibold">{captureSummary(capture as any)}</span>
+                      {editedLabel(capture as any) && (
+                        <span className="text-xs font-semibold text-orange-600">{editedLabel(capture as any)}</span>
+                      )}
+                    </Button>
+                  ))}
+                </div>
+                <Button onClick={() => setCapturePick(null)} variant="outline" className="w-full h-auto py-3">
+                  {t('back', { defaultValue: 'Back' })}
+                </Button>
+              </div>
+              ) : (
               <div className="space-y-2">
                 <p className="text-sm font-medium text-gray-700">{t('what_would_you_like_to_do')}</p>
 
@@ -1247,6 +1277,7 @@ const FarmerCollectionEntry = () => {
                   </Button>
                 </div>
               </div>
+              )}
             </div>
           </DialogContent>
         </Dialog>
