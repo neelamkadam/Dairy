@@ -14,6 +14,7 @@ import { userApi as reportsUserApi } from "@/services/reportsApi";
 import { ccCollectionApi } from "@/services/ccCollectionApi";
 import { settingsApi } from "@/services/settingsApi";
 import { captureTimeLabel } from "@/utils/collectionCaptures";
+import { bucketLabel, bucketsToShow } from "@/utils/weighingBuckets";
 import { normalizeFarmerId } from "@/utils/farmerIdUtils";
 import { toast } from "react-toastify";
 import { cn } from "@/lib/utils";
@@ -687,6 +688,14 @@ const WeightCollection = () => {
                             <small className="text-[9px] font-normal text-gray-400 ml-0.5">L</small>
                           </span>
                         </div>
+                        {/* A sample weighed in buckets (app + button): each one, with when it was weighed. */}
+                        {bucketsToShow(entry).length > 0 && (
+                          <div className="mt-1.5 space-y-0.5">
+                            {bucketsToShow(entry).map((bucket, bucketIdx) => (
+                              <div key={bucketIdx} className="text-[10px] text-gray-500">{bucketLabel(bucket, bucketIdx)}</div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

@@ -45,6 +45,7 @@ import { settingsApi } from "@/services/settingsApi";
 import BulkCollectionUpload from "@/pages/Collection/BulkCollectionUpload";
 import { VLCDropdown } from "@/components/ui/vlc-dropdown";
 import { captureSummary, captureTimeLabel, capturesOfType, editedLabel } from '@/utils/collectionCaptures';
+import { bucketLabel, bucketsToShow } from '@/utils/weighingBuckets';
 
 interface Collection {
   id: number;
@@ -1164,6 +1165,10 @@ const FarmerCollectionEntry = () => {
                               <div className="flex items-center text-xs text-gray-500 mt-1">
                                 {milkTypeVal} | {qtyVal.toFixed(1)}L | FAT: {collection.fat}% | SNF: {collection.snf}%
                               </div>
+                              {/* Tested from a CC sample weighed in buckets: each one, with when it was weighed. */}
+                              {bucketsToShow(collection as any).map((bucket, bucketIdx) => (
+                                <div key={bucketIdx} className="text-xs text-gray-400 ml-2">{bucketLabel(bucket, bucketIdx)}</div>
+                              ))}
                             </div>
                             <div className="text-right">
                               <span className="font-semibold text-sm text-green-600">

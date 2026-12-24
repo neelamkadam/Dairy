@@ -10,6 +10,7 @@ import { FlaskConical, Search, Save, Loader2, Calculator, CheckCircle2, AlertCir
 import { useAppSelector } from "@/redux/store";
 import { useVlcNumbering } from "@/utils/vlcSectionLabel";
 import { ccCollectionApi } from "@/services/ccCollectionApi";
+import { bucketLabel, bucketsToShow } from "@/utils/weighingBuckets";
 import { userApi as reportsUserApi } from "@/services/reportsApi";
 import { collectionApi } from "@/services/collectionApi";
 import { rateChartApi } from "@/services/rateChartApi";
@@ -615,6 +616,18 @@ const AnalyserCollection = () => {
                       </div>
                     </div>
 
+                    {/* The sample was weighed in buckets: each one, with when it was weighed. */}
+                    {bucketsToShow(weightRecord).length > 0 && (
+                      <div className="px-5 py-3 bg-purple-50/50 dark:bg-purple-900/10 rounded-2xl border border-purple-100 dark:border-purple-900/20">
+                        <span className="text-[9px] font-black text-gray-400 uppercase tracking-widest">Weighed in {bucketsToShow(weightRecord).length} buckets</span>
+                        <div className="mt-1 flex flex-wrap gap-x-6 gap-y-1">
+                          {bucketsToShow(weightRecord).map((bucket, bucketIdx) => (
+                            <span key={bucketIdx} className="text-xs font-semibold text-gray-700 dark:text-gray-300">{bucketLabel(bucket, bucketIdx)}</span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Analysis Form */}
                     <Card className="border-none shadow-xl bg-white dark:bg-gray-900 rounded-2xl">
                       <CardContent className="p-8">
@@ -766,6 +779,9 @@ const AnalyserCollection = () => {
                     <div className="flex items-center justify-end">
                        <span className="text-sm font-black text-purple-600 group-hover:scale-110 transition-transform">₹{parseFloat(entry.amount || "0").toFixed(2)}</span>
                     </div>
+                    {bucketsToShow(entry).map((bucket, bucketIdx) => (
+                      <div key={bucketIdx} className="text-[10px] text-gray-500">{bucketLabel(bucket, bucketIdx)}</div>
+                    ))}
                   </div>
                 ))}
               </div>
