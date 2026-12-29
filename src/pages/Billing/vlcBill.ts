@@ -3,7 +3,7 @@ import { billApi } from "@/services/billApi";
 import { deductionApi } from "@/services/deductionApi";
 import { bonusApi } from "@/services/bonusApi";
 import { vlcCommissionApi } from "@/services/vlcCommissionApi";
-import { buildCommissionLookup, computeTravelCommission } from "@/utils/travelCommission";
+import { buildCommissionLookup, travelCommissionOnBill } from "@/utils/travelCommission";
 import { normalizeFarmerId } from "@/utils/farmerIdUtils";
 import {
   DEBT_HEADS,
@@ -367,12 +367,14 @@ export const loadVlcBill = async (dairyId: number, startDate: Date, endDate: Dat
       const lookup = buildCommissionLookup(commResponse.data?.data ?? []);
 
       processedData.forEach(farmer => {
-        farmer.travelCommissionAmount = computeTravelCommission(
+        farmer.travelCommissionAmount = travelCommissionOnBill(
           lookup,
           farmer.farmer_id,
           { cow: farmer.cowQuantity, buffalo: farmer.buffaloQuantity, total: farmer.quantity },
-          endDate
-        ).total;
+          endDate,
+          // A finalized bill keeps the commission it was issued with
+          farmer.from_bills?.is_finalized === 1 ? farmer.from_bills : null
+        ).amount;
       });
     } catch (error) {
       console.error('❌ [COMMISSION API ERROR]:', error);

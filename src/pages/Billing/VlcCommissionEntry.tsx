@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,6 +37,8 @@ const VlcCCommissionEntry: React.FC = () => {
   const [inputValue, setInputValue] = useState("");
   const [loading, setLoading] = useState(false);
   const [commissionData, setCommissionData] = useState<any>(null);
+  // The amount filled in from a VLC's history, so it is not left behind for the next VLC
+  const autoFilledAmount = useRef<string | null>(null);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(inputValue).then(
@@ -69,11 +71,17 @@ const VlcCCommissionEntry: React.FC = () => {
         // Auto-fill latest commission data
         if (data.data[0].commissions?.length > 0) {
           const latestCommission = data.data[0].commissions[0];
+          autoFilledAmount.current = latestCommission.amount;
           setFormData(prev => ({
             ...prev,
             commissionType: latestCommission.type === 'Commission' ? 'per-liter' : 'fixed',
             commissionAmount: latestCommission.amount
           }));
+        } else if (autoFilledAmount.current !== null) {
+          // This VLC has no commission yet: drop the previous VLC's amount (a typed one stays)
+          const previous = autoFilledAmount.current;
+          autoFilledAmount.current = null;
+          setFormData(prev => prev.commissionAmount === previous ? { ...prev, commissionAmount: "" } : prev);
         }
       }
     } catch (error) {

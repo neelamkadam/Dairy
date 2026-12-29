@@ -20,6 +20,7 @@ import { format, parseISO, isValid } from "date-fns";
 import { useAppSelector } from "@/redux/store";
 import { useVlcNumbering } from "@/utils/vlcSectionLabel";
 import { reportsApi } from "@/services/reportsApi";
+import { latestVlcCommission } from "@/utils/vlcCommissionNeft";
 import { toast } from "react-toastify";
 import { generateVlcCommissionReportPDF } from "@/templates/VlcCommissionReportTemplate";
 import { generateVlcCommissionReportExcel } from "@/templates/VlcCommissionReportExcelTemplate";
@@ -76,29 +77,30 @@ const VlcCommissionReport = () => {
       console.log('API Response:', data);
       
       if (data.success && Array.isArray(data.data)) {
-        const flatData = data.data.flatMap((vlc: any) => {
-          if (vlc.commissions.length === 0) {
-            return [{
+        // One row per VLC, on the latest rate in effect by the end date (as in the NEFT)
+        const flatData = data.data.map((vlc: any) => {
+          const comm = latestVlcCommission(vlc, format(toDate, 'yyyy-MM-dd'));
+          if (!comm) {
+            return {
               vlc_id: vlc.vlc_id,
               total_quantity: vlc.total_quantity,
               type: 'Commission',
               rate: '0.00',
-              date: format(fromDate, 'yyyy-MM-dd')
-            }];
-          }
-          return vlc.commissions.map((comm: any) => {
-            const totalQty = parseFloat(vlc.total_quantity) || 0;
-            const rate = parseFloat(comm.amount) || 0;
-            const travelComm = comm.type === 'Commission' ? totalQty * rate : rate;
-            return {
-              vlc_id: vlc.vlc_id,
-              total_quantity: vlc.total_quantity,
-              type: comm.type,
-              rate: comm.amount,
-              travel_commission: travelComm.toFixed(2),
-              date: comm.effective_from ? format(new Date(comm.effective_from), 'dd-MM-yyyy') : format(fromDate, 'dd-MM-yyyy')
+              travel_commission: '0.00',
+              date: format(fromDate, 'dd-MM-yyyy')
             };
-          });
+          }
+          const totalQty = parseFloat(vlc.total_quantity) || 0;
+          const rate = parseFloat(comm.amount) || 0;
+          const travelComm = comm.type === 'Commission' ? totalQty * rate : rate;
+          return {
+            vlc_id: vlc.vlc_id,
+            total_quantity: vlc.total_quantity,
+            type: comm.type,
+            rate: comm.amount,
+            travel_commission: travelComm.toFixed(2),
+            date: comm.effective_from ? format(new Date(comm.effective_from), 'dd-MM-yyyy') : format(fromDate, 'dd-MM-yyyy')
+          };
         });
         console.log('Flattened Report Data:', flatData);
         setReportData(flatData);

@@ -23,8 +23,8 @@ import { generateFarmer2PerPage } from '@/templates/FarmerBill2PerPageTemplate';
 import jsPDF from "jspdf";
 import html2canvas from "html2canvas";
 import PdfLoader from "@/components/PdfLoader";
-import { reportsApi } from "@/services/reportsApi";
 import { vlcCommissionApi } from "@/services/vlcCommissionApi";
+import { buildCommissionLookup, travelCommissionOnBill, type CommissionLookup } from "@/utils/travelCommission";
 import {
   Dialog,
   DialogContent,
@@ -70,7 +70,6 @@ const DynamicBillCycle = () => {
   const [selectedFarmerIndex, setSelectedFarmerIndex] = useState(0);
   const [billStatus, setBillStatus] = useState<{[key: string]: boolean}>({});
   const [bonusDeductionInfo, setBonusDeductionInfo] = useState<any>(null);
-  const [vlcCommission, setVlcCommission] = useState<any>(null);
   // The VLC's bill heads (Other3 / Awshad / Pashu Vima, Seva Shulak), from the bill summary
   const [billHeads, setBillHeads] = useState<BillHeadConfig | null>(null);
   const [globalCycle, setGlobalCycle] = useState<number>(10);
@@ -115,83 +114,39 @@ const DynamicBillCycle = () => {
     }
   };
 
-  // Helper: Fetch VLC Commission settings
-  const fetchVlcCommissionSettings = async (vlcId: string) => {
-    if (!vlcId || !startDate || !endDate) return null;
-    try {
-      const response = await reportsApi.getVlcCommissionReport({
-        vlc_id: vlcId,
-        start_date: format(startDate, 'yyyy-MM-dd'),
-        end_date: format(endDate, 'yyyy-MM-dd')
-      });
-      if (response.success && response.data && response.data.length > 0) {
-        const vlc = response.data[0];
-        // Find if there's a Travel commission setting
-        const travelComm = vlc.commissions.find((c: any) => c.type === 'Commission' || c.type === 'Fixed' || c.type === 'Travel');
-        if (travelComm) {
-          return {
-            ...travelComm,
-            effective_from: travelComm.effective_from
-          };
-        }
-        return null;
-      }
-    } catch (error) {
-      console.error('Error fetching VLC commission:', error);
-    }
-    return null;
-  };
-
-  // ── Fetch all farmer-specific commissions for a VLC keyed by farmer_id ──
-  const fetchFarmerCommissionMap = async (vlcId: string): Promise<Map<string, any>> => {
+  // ── Travel commission: the rule Generate Bill and the bill PDFs use (utils/travelCommission) ──
+  const fetchCommissionLookup = async (vlcId: string): Promise<CommissionLookup> => {
     try {
       const res = await vlcCommissionApi.getByVlcc(vlcId);
-      const records: any[] = res.data?.data ?? [];
-      const map = new Map<string, any>();
-      // API returns DESC → first occurrence is latest active for each key
-      records.forEach((r) => {
-        if (!r.farmer_id) return;
-        // Store milk-type-specific record (e.g. "F001_Cow", "F001_Buffalo")
-        const typedKey = r.milk_type ? `${r.farmer_id}_${r.milk_type}` : r.farmer_id;
-        if (!map.has(typedKey)) map.set(typedKey, r);
-        // Also keep generic fallback keyed by farmer_id alone
-        if (!map.has(r.farmer_id)) map.set(r.farmer_id, r);
-      });
-      return map;
+      return buildCommissionLookup(res.data?.data ?? []);
     } catch {
       return new Map(); // graceful fallback
     }
   };
 
-  // ── Priority: farmer+type-specific → farmer-generic → VLC-level → null ──
-  const resolveFarmerCommission = (
+  // The farmer's own commission for the template, or undefined when there is none.
+  // The VLC's commission is paid to the VLC and never shown on a farmer's bill.
+  const farmerTravelCommission = (
+    lookup: CommissionLookup,
     farmerId: string,
-    milkType: string,
-    farmerCommMap: Map<string, any>,
-    vlcComm: any | null
-  ): { type: string; amount: string; effective_from: string } | null => {
-    const farmerRecord = farmerCommMap.get(`${farmerId}_${milkType}`) ?? farmerCommMap.get(farmerId);
-    if (farmerRecord) return { type: farmerRecord.type, amount: farmerRecord.amount, effective_from: farmerRecord.effective_from };
-    if (vlcComm) return { type: vlcComm.type, amount: vlcComm.amount, effective_from: vlcComm.effective_from };
-    return null;
-  };
-
-  // ── Build the travel_commission template payload (returns undefined if no commission) ──
-  const buildTravelCommission = (
-    comm: { type: string; amount: string; effective_from: string } | null,
-    totalLiters: number
+    collections: Array<{ type?: string; quantity?: number | string }>,
+    savedBill: any,
+    periodEnd: Date
   ) => {
-    if (!comm) return undefined;
+    const litresOf = (milkType: string) =>
+      (collections || []).filter((c) => c.type === milkType).reduce((sum, c) => sum + (parseFloat(String(c.quantity || 0)) || 0), 0);
+    const cow = litresOf('Cow');
+    const buffalo = litresOf('Buffalo');
+    const { amount, commission, matchesBill } = travelCommissionOnBill(lookup, farmerId, { cow, buffalo }, periodEnd, savedBill);
+    if (!(amount > 0)) return undefined;
     return {
-      type: comm.type,
-      rate: parseFloat(comm.amount),
-      amount: comm.type === 'Commission'
-        ? totalLiters * parseFloat(comm.amount)
-        : parseFloat(comm.amount),
-      effective_from: comm.effective_from
+      amount,
+      ...(matchesBill && commission.fixed === 0 && cow > 0 && buffalo > 0
+        ? { cow_amount: commission.cow, buffalo_amount: commission.buffalo }
+        : {})
     };
   };
-  
+
   const calculateDateRange = (dateStr: string, cycle: number = 10) => {
     const date = new Date(dateStr);
     const year = date.getFullYear();
@@ -433,14 +388,12 @@ const DynamicBillCycle = () => {
       const fromStr = format(startDate, "yyyy-MM-dd");
       const toStr = format(endDate, "yyyy-MM-dd");
 
-      const [balanceRes, vlcComm, billReport] = await Promise.all([
+      const [balanceRes, billReport] = await Promise.all([
         deductionApi.getAllFarmersBalance(parseInt(vlcId), fromStr, toStr),
-        fetchVlcCommissionSettings(vlcId),
         billApi.getFarmerReport({ dairy_id: parseInt(vlcId), start_date: fromStr, end_date: toStr })
       ]);
 
       const data = balanceRes.data;
-      setVlcCommission(vlcComm);
       setBillHeads(data?.bill_heads ? parseBillHeadConfig(data.bill_heads) : null);
 
       // Build bills map: farmer_id → { current_bill, previous_bill, payments, payment_logs }
@@ -1080,39 +1033,6 @@ const DynamicBillCycle = () => {
     return milk - adv - cf - o1 - o2 - newHeadsDeducted(farmer) - chargesFor(farmer).applied + rec;
   };
 
-      const getTravelQuantity = (
-        farmer: {
-          cow_data?: { total_quantity?: number | string } | null;
-          buffalo_data?: { total_quantity?: number | string } | null;
-          collections_summary?: { total_quantity?: number | string } | null;
-          quantity?: number | string;
-        } | null | undefined
-      ) => {
-        if (!farmer) return 0;
-
-        const cowQty = parseFloat(String(farmer.cow_data?.total_quantity || 0)) || 0;
-        const buffaloQty = parseFloat(String(farmer.buffalo_data?.total_quantity || 0)) || 0;
-
-        if (cowQty > 0 || buffaloQty > 0) {
-          return cowQty + buffaloQty;
-        }
-
-        const summaryQty = parseFloat(String(farmer.collections_summary?.total_quantity || 0)) || 0;
-        if (summaryQty > 0) {
-          return summaryQty;
-        }
-
-        return parseFloat(String(farmer.quantity || 0)) || 0;
-      };
-
-      const getExportTravelQuantity = (collections: Array<{ quantity?: number | string }> | undefined) => {
-        if (!collections || collections.length === 0) return 0;
-
-        return collections.reduce((sum, item) => {
-          return sum + (parseFloat(String(item.quantity || 0)) || 0);
-        }, 0);
-      };
-
   // ── Shared helper: fetch report language from settings ──
   const fetchReportLanguage = async (vlc: string): Promise<string> => {
     try {
@@ -1277,12 +1197,11 @@ const DynamicBillCycle = () => {
       const fromDateApi = format(startDate, 'yyyy-MM-dd');
       const toDateApi = format(endDate, 'yyyy-MM-dd');
 
-      const [response, bonusMap, reportLang, vlcComm, farmerCommMap] = await Promise.all([
+      const [response, bonusMap, reportLang, commissionLookup] = await Promise.all([
         billApi.getFarmerReport({ dairy_id: dairyId, start_date: fromDateApi, end_date: toDateApi }),
         fetchBonusMap(dairyId, fromDateApi, toDateApi),
         fetchReportLanguage(vlcId),
-        fetchVlcCommissionSettings(vlcId),
-        fetchFarmerCommissionMap(vlcId)
+        fetchCommissionLookup(vlcId)
       ]);
 
       if (!response.data.success) {
@@ -1324,6 +1243,13 @@ const DynamicBillCycle = () => {
         return;
       }
 
+      // A mixed farmer arrives as a cow entry and a buffalo entry; the commission
+      // belongs to the whole bill, so it is worked out from both
+      const collectionsByFarmer = new Map<string, any[]>();
+      [...cowData, ...buffaloData].forEach((f) => {
+        collectionsByFarmer.set(f.farmer_id, [...(collectionsByFarmer.get(f.farmer_id) || []), ...(f.collections || [])]);
+      });
+
       const pdf = new jsPDF('p', 'mm', 'a4');
 
       for (let i = 0; i < allData.length; i += chunkSize) {
@@ -1334,9 +1260,8 @@ const DynamicBillCycle = () => {
           // The VLC's bill heads (Other3 / Awshad / Pashu Vima, Seva Shulak names)
           bill_heads: (response.data as any).bill_heads ?? null,
           payments: getNormalizedPayments(farmer),
-          travel_commission: buildTravelCommission(
-            resolveFarmerCommission(farmer.farmer_id, farmer._displayMilkType as string, farmerCommMap, vlcComm),
-            farmer.collections_summary?.total_quantity || 0
+          travel_commission: farmerTravelCommission(
+            commissionLookup, farmer.farmer_id, collectionsByFarmer.get(farmer.farmer_id) || [], farmer.current_bill, endDate
           )
         }));
 
@@ -1401,11 +1326,11 @@ const DynamicBillCycle = () => {
       const fromDateApi = format(startDate, 'yyyy-MM-dd');
       const toDateApi = format(endDate, 'yyyy-MM-dd');
 
-      const [response, bonusMap, reportLang, farmerCommMap] = await Promise.all([
+      const [response, bonusMap, reportLang, commissionLookup] = await Promise.all([
         billApi.getFarmerReport({ dairy_id: dairyId, start_date: fromDateApi, end_date: toDateApi }),
         fetchBonusMap(dairyId, fromDateApi, toDateApi),
         fetchReportLanguage(vlcId),
-        fetchFarmerCommissionMap(vlcId)
+        fetchCommissionLookup(vlcId)
       ]);
 
       if (!response.data.success) {
@@ -1478,9 +1403,8 @@ const DynamicBillCycle = () => {
           // Seva Shulak and the VLC's bill heads (Other3 / Awshad / Pashu Vima)
           seva_shulak_info: (farmer as any).seva_shulak_info ?? null,
           bill_heads: (response.data as any).bill_heads ?? null,
-          travel_commission: buildTravelCommission(
-            resolveFarmerCommission(farmer.farmer_id, farmerBillData[0]?.type || 'Cow', farmerCommMap, vlcCommission),
-            getExportTravelQuantity(farmer.collections)
+          travel_commission: farmerTravelCommission(
+            commissionLookup, farmer.farmer_id, farmer.collections, farmer.current_bill, endDate
           ),
           hideRateAmount: hideRateAmount
         };
@@ -1494,34 +1418,12 @@ const DynamicBillCycle = () => {
         const hasBuffalo = farmerBillData.some(d => d.type === 'Buffalo' || d.type === 'Buffaloes');
 
         if (hasCow && hasBuffalo) {
-          const cowBillData = farmerBillData.filter(d => d.type === 'Cow');
-          const buffaloBillData = farmerBillData.filter(d => d.type === 'Buffalo' || (d.type as string) === 'Buffaloes');
-          const cowLiters = cowBillData.reduce((s, item) => s + item.liters, 0);
-          const buffLiters = buffaloBillData.reduce((s, item) => s + item.liters, 0);
-
-          const cowComm = resolveFarmerCommission(farmer.farmer_id, 'Cow', farmerCommMap, vlcCommission);
-          const buffComm = resolveFarmerCommission(farmer.farmer_id, 'Buffalo', farmerCommMap, vlcCommission);
-          const cowTravelAmt = cowComm
-            ? (cowComm.type === 'Commission' ? cowLiters * parseFloat(cowComm.amount) : parseFloat(cowComm.amount))
-            : 0;
-          const buffTravelAmt = buffComm
-            ? (buffComm.type === 'Commission' ? buffLiters * parseFloat(buffComm.amount) : parseFloat(buffComm.amount))
-            : 0;
-          const combinedTravelComm = (cowComm || buffComm) ? {
-            type: 'Commission',
-            rate: 0,
-            amount: cowTravelAmt + buffTravelAmt,
-            effective_from: (buffComm ?? cowComm)!.effective_from,
-            cow_amount: cowTravelAmt,
-            buffalo_amount: buffTravelAmt
-          } : undefined;
-
-          const cowHtml = generateTemplateDetailedHorizontal({ ...templateData, renderOnly: 'Cow', hideSummary: true, travel_commission: buildTravelCommission(cowComm, cowLiters) } as unknown as Template2Data, reportLang);
+          const cowHtml = generateTemplateDetailedHorizontal({ ...templateData, renderOnly: 'Cow', hideSummary: true } as unknown as Template2Data, reportLang);
           const cowPage = await generatePage(cowHtml);
           if (i > 0) pdf.addPage();
           pdf.addImage(cowPage.imgData, 'JPEG', 0, 0, cowPage.imgWidth, cowPage.imgHeight);
 
-          const buffHtml = generateTemplateDetailedHorizontal({ ...templateData, renderOnly: 'Buffalo', hideSummary: false, travel_commission: combinedTravelComm } as unknown as Template2Data, reportLang);
+          const buffHtml = generateTemplateDetailedHorizontal({ ...templateData, renderOnly: 'Buffalo', hideSummary: false } as unknown as Template2Data, reportLang);
           const buffPage = await generatePage(buffHtml);
           pdf.addPage();
           pdf.addImage(buffPage.imgData, 'JPEG', 0, 0, buffPage.imgWidth, buffPage.imgHeight);
@@ -1560,11 +1462,11 @@ const DynamicBillCycle = () => {
       const toDateApi = format(currentFarmer.periodEnd, 'yyyy-MM-dd');
       const farmerId = currentFarmer.farmer_id;
 
-      const [response, bonusMap, reportLang, farmerCommMap] = await Promise.all([
+      const [response, bonusMap, reportLang, commissionLookup] = await Promise.all([
         billApi.getFarmerReport({ dairy_id: dairyId, start_date: fromDateApi, end_date: toDateApi }),
         fetchBonusMap(dairyId, fromDateApi, toDateApi),
         fetchReportLanguage(vlcId),
-        fetchFarmerCommissionMap(vlcId)
+        fetchCommissionLookup(vlcId)
       ]);
 
       if (!response.data.success) {
@@ -1627,9 +1529,8 @@ const DynamicBillCycle = () => {
         // Seva Shulak and the VLC's bill heads (Other3 / Awshad / Pashu Vima)
         seva_shulak_info: mergedFarmer.seva_shulak_info ?? null,
         bill_heads: (response.data as any).bill_heads ?? null,
-        travel_commission: buildTravelCommission(
-          resolveFarmerCommission(mergedFarmer.farmer_id, farmerBillData[0]?.type || 'Cow', farmerCommMap, vlcCommission),
-          getExportTravelQuantity(mergedFarmer.collections)
+        travel_commission: farmerTravelCommission(
+          commissionLookup, mergedFarmer.farmer_id, mergedFarmer.collections, mergedFarmer.current_bill, currentFarmer.periodEnd
         ),
         hideRateAmount: hideRateAmount
       };
@@ -1645,33 +1546,11 @@ const DynamicBillCycle = () => {
       const pdf = new jsPDF('p', 'mm', 'a4');
 
       if (hasCow && hasBuffalo) {
-        const cowBillData = farmerBillData.filter(d => d.type === 'Cow');
-        const buffaloBillData = farmerBillData.filter(d => d.type === 'Buffalo' || (d.type as string) === 'Buffaloes');
-        const cowLiters = cowBillData.reduce((s, item) => s + item.liters, 0);
-        const buffLiters = buffaloBillData.reduce((s, item) => s + item.liters, 0);
-
-        const cowComm = resolveFarmerCommission(mergedFarmer.farmer_id, 'Cow', farmerCommMap, vlcCommission);
-        const buffComm = resolveFarmerCommission(mergedFarmer.farmer_id, 'Buffalo', farmerCommMap, vlcCommission);
-        const cowTravelAmt = cowComm
-          ? (cowComm.type === 'Commission' ? cowLiters * parseFloat(cowComm.amount) : parseFloat(cowComm.amount))
-          : 0;
-        const buffTravelAmt = buffComm
-          ? (buffComm.type === 'Commission' ? buffLiters * parseFloat(buffComm.amount) : parseFloat(buffComm.amount))
-          : 0;
-        const combinedTravelComm = (cowComm || buffComm) ? {
-          type: 'Commission',
-          rate: 0,
-          amount: cowTravelAmt + buffTravelAmt,
-          effective_from: (buffComm ?? cowComm)!.effective_from,
-          cow_amount: cowTravelAmt,
-          buffalo_amount: buffTravelAmt
-        } : undefined;
-
-        const cowHtml = generateTemplateDetailedHorizontal({ ...templateData, renderOnly: 'Cow', hideSummary: true, travel_commission: buildTravelCommission(cowComm, cowLiters) } as unknown as Template2Data, reportLang);
+        const cowHtml = generateTemplateDetailedHorizontal({ ...templateData, renderOnly: 'Cow', hideSummary: true } as unknown as Template2Data, reportLang);
         const cowPage = await generatePage(cowHtml);
         pdf.addImage(cowPage.imgData, 'JPEG', 0, 0, cowPage.imgWidth, cowPage.imgHeight);
 
-        const buffHtml = generateTemplateDetailedHorizontal({ ...templateData, renderOnly: 'Buffalo', hideSummary: false, travel_commission: combinedTravelComm } as unknown as Template2Data, reportLang);
+        const buffHtml = generateTemplateDetailedHorizontal({ ...templateData, renderOnly: 'Buffalo', hideSummary: false } as unknown as Template2Data, reportLang);
         const buffPage = await generatePage(buffHtml);
         pdf.addPage();
         pdf.addImage(buffPage.imgData, 'JPEG', 0, 0, buffPage.imgWidth, buffPage.imgHeight);
@@ -2180,7 +2059,7 @@ const DynamicBillCycle = () => {
                     })}
 
                       {/* Bonus & Fixed Deduction Summary */}
-                      {(chargesFor(currentFarmer).seva_shulak > 0 || bonusDeductionInfo?.bonus_deduction > 0 || bonusDeductionInfo?.fixed_deduction > 0 || (vlcCommission && (new Date(endDate || new Date()) >= new Date(vlcCommission.effective_from)))) && (
+                      {(chargesFor(currentFarmer).seva_shulak > 0 || bonusDeductionInfo?.bonus_deduction > 0 || bonusDeductionInfo?.fixed_deduction > 0) && (
                         <div className="pt-2 mt-2 border-t border-dashed border-gray-200">
                           {bonusDeductionInfo?.bonus_deduction > 0 && (
                             <div className="flex justify-between text-xs text-gray-500 mb-1">
@@ -2200,15 +2079,6 @@ const DynamicBillCycle = () => {
                               <span className="font-semibold text-red-500">- ₹{chargesFor(currentFarmer).seva_shulak.toFixed(2)}</span>
                             </div>
                           )}
-                          {/* {vlcCommission && (new Date(endDate || new Date()) >= new Date(vlcCommission.effective_from)) && (
-                            <div className="flex justify-between text-xs text-blue-600 mb-1">
-                              <span>{t('travel_commission')}:</span>
-                              <span className="font-semibold text-blue-600">+ ₹{(vlcCommission.type === 'Commission' 
-                                ? (getTravelQuantity(currentFarmer) * parseFloat(vlcCommission.amount))
-                                : parseFloat(vlcCommission.amount)
-                              ).toFixed(2)}</span>
-                            </div>
-                          )} */}
                         </div>
                       )}
                     </div>
@@ -2246,22 +2116,8 @@ const DynamicBillCycle = () => {
                     <div className="flex justify-between items-center">
                       <div>
                         <p className="text-xs text-gray-600">Net Payable</p>
-                        <p className={`text-xl font-bold ${(() => {
-                          const net = calculateNetPayable(currentFarmer);
-                          const travel = (vlcCommission && (new Date(endDate || new Date()) >= new Date(vlcCommission.effective_from))) ? (vlcCommission.type === 'Commission' 
-                            ? (getTravelQuantity(currentFarmer) * parseFloat(vlcCommission.amount))
-                            : parseFloat(vlcCommission.amount)
-                          ) : 0;
-                          return (net + travel) >= 0 ? 'text-green-600' : 'text-red-600';
-                        })()}`}>
-                          ₹{(() => {
-                            const net = calculateNetPayable(currentFarmer);
-                            const travel = (vlcCommission && (new Date(endDate || new Date()) >= new Date(vlcCommission.effective_from))) ? (vlcCommission.type === 'Commission' 
-                              ? (getTravelQuantity(currentFarmer) * parseFloat(vlcCommission.amount))
-                              : parseFloat(vlcCommission.amount)
-                            ) : 0;
-                            return (net + travel).toFixed(2);
-                          })()}
+                        <p className={`text-xl font-bold ${calculateNetPayable(currentFarmer) >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                          ₹{calculateNetPayable(currentFarmer).toFixed(2)}
                         </p>
                       </div>
                       <div className="flex gap-2">

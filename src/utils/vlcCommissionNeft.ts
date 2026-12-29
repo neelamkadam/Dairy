@@ -1,5 +1,6 @@
 import { reportsApi } from "@/services/reportsApi";
 import { createDairyApi } from "@/services/createDairyApi";
+import { effectiveDateOf } from "@/utils/travelCommission";
 
 // VLC commission NEFT, one row per VLC:
 //   Commission Amount    latest VLC commission in effect by the end date:
@@ -52,14 +53,20 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T)
   return results;
 }
 
-// Latest commission entry in effect by `end`, applied to the period's litres.
-const commissionFor = (vlc: any, end: string) => {
-  const litres = num(vlc?.total_quantity);
+// The VLC's latest commission entry in effect by `end` (yyyy-MM-dd), or null.
+// Shared with the VLC Commission Report, so the report and the NEFT agree.
+export const latestVlcCommission = (vlc: any, end: string): any | null => {
   const entries: any[] = Array.isArray(vlc?.commissions) ? vlc.commissions : [];
   const effective = entries
-    .filter((c) => !c.effective_from || String(c.effective_from).slice(0, 10) <= end)
-    .sort((a, b) => String(b.effective_from || "").localeCompare(String(a.effective_from || "")));
-  const c = effective[0];
+    .filter((c) => effectiveDateOf(c) <= end)
+    .sort((a, b) => effectiveDateOf(b).localeCompare(effectiveDateOf(a)));
+  return effective[0] ?? null;
+};
+
+// That entry applied to the period's litres.
+const commissionFor = (vlc: any, end: string) => {
+  const litres = num(vlc?.total_quantity);
+  const c = latestVlcCommission(vlc, end);
   if (!c) return { amount: 0, note: "" };
   if (c.type === "Commission") {
     return { amount: round2(litres * num(c.amount)), note: `${num(c.amount).toFixed(2)} /L × ${litres.toFixed(2)} L` };

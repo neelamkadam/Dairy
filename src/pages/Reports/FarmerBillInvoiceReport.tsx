@@ -21,7 +21,7 @@ import { billApi } from '@/services/billApi';
 import { bonusApi } from '@/services/bonusApi';
 import { settingsApi } from '@/services/settingsApi';
 import { vlcCommissionApi } from '@/services/vlcCommissionApi';
-import { buildCommissionLookup, computeTravelCommission, perLiterRate, CommissionLookup } from '@/utils/travelCommission';
+import { buildCommissionLookup, travelCommissionOnBill, perLiterRate, CommissionLookup } from '@/utils/travelCommission';
 import { generateTemplate3Farmers, FarmerReportData } from '@/templates/FarmerBillInvoiceTemplate';
 import {
   Dialog,
@@ -923,17 +923,14 @@ const FarmerBillInvoiceReport = () => {
   const litresOf = (collections: any[], milkType: string) =>
     collections.filter((c) => c.type === milkType).reduce((sum, c) => sum + (parseFloat(c.quantity) || 0), 0);
 
-  // The travel commission printed on a farmer's bill. The saved bill holds the
-  // amount Generate Bill / Farmer Deduction put into its net payable; a bill saved
-  // before that was stored falls back to the shared rule. Templates only print it
-  // (never add it again). The cow/buffalo split is shown only when it adds up.
+  // The travel commission printed on a farmer's bill: the farmer's own commission,
+  // never the VLC's (that is in the VLC Commission Report / NEFT). A saved bill prints
+  // the amount already inside its net payable. Templates only print it (never add it again). The cow/buffalo split is shown only when it adds up.
   const billTravelCommission = (farmerId: string, collections: any[], currentBill: any, lookup: CommissionLookup, periodTo: string = toDate) => {
     const cow = litresOf(collections, 'Cow');
     const buffalo = litresOf(collections, 'Buffalo');
-    const computed = computeTravelCommission(lookup, farmerId, { cow, buffalo }, billEndDate(periodTo));
-    const stored = currentBill?.travel_commission;
-    const amount = stored !== undefined && stored !== null && stored !== '' ? Number(stored) : computed.total;
-    const matchesBill = Math.abs(computed.total - amount) < 0.01;
+    const { amount, commission: computed, matchesBill } =
+      travelCommissionOnBill(lookup, farmerId, { cow, buffalo }, billEndDate(periodTo), currentBill);
     const travel: BillTravelCommission | undefined = amount > 0
       ? {
           amount,

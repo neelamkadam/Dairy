@@ -154,10 +154,10 @@ describe("loadVlcBill: charges", () => {
     expect(f.advance_remaining_display).toBe(40);
   });
 
-  it("travel commission is paid on top", async () => {
+  it("the farmer's own travel commission is paid on top", async () => {
     setUp({
       entries: [oneFarmer({ seva_shulak_info: { amount: 25 }, deductions: { other3: 100 } })],
-      commission: [{ farmer_id: null, milk_type: null, type: "Commission", amount: "2", effective_from: "2026-01-01" }],
+      commission: [{ farmer_id: "0001", milk_type: null, type: "Commission", amount: "2", effective_from: "2026-01-01" }],
     });
     const [f] = (await loadVlcBill(12, START, END)).farmers;
     expect(f.travelCommissionAmount).toBe(50);
@@ -170,14 +170,30 @@ describe("loadVlcBill: charges", () => {
     setUp({
       entries: [oneFarmer()],
       commission: [
-        { farmer_id: null, milk_type: null, type: "Commission", amount: "3", effective_from: "2026-11-21" },
-        { farmer_id: null, milk_type: null, type: "Commission", amount: "2", effective_from: "2026-11-11" },
+        { farmer_id: "0001", milk_type: null, type: "Commission", amount: "3", effective_from: "2026-11-21" },
+        { farmer_id: "0001", milk_type: null, type: "Commission", amount: "2", effective_from: "2026-11-11" },
       ],
     });
 
     const { farmers } = await loadVlcBill(12, new Date(2026, 10, 11), new Date(2026, 10, 20));
 
     expect(farmers[0].travelCommissionAmount).toBe(50);
+  });
+
+  it("the VLC's commission is not paid on a new or unfinalized bill, and a finalized bill keeps what it paid", async () => {
+    const commission = [{ farmer_id: null, milk_type: null, type: "Commission", amount: "2", effective_from: "2026-01-01" }];
+    setUp({ entries: [oneFarmer()], commission });
+    let [f] = (await loadVlcBill(12, START, END)).farmers;
+    expect([f.travelCommissionAmount, f.finalAmount]).toEqual([0, 1000]);
+
+    setUp({ entries: [oneFarmer({ from_bills: { is_finalized: 0, travel_commission: 50 } })], commission });
+    [f] = (await loadVlcBill(12, START, END)).farmers;
+    expect([f.travelCommissionAmount, f.finalAmount]).toEqual([0, 1000]);
+
+    setUp({ entries: [oneFarmer({ from_bills: { is_finalized: 1, travel_commission: 50 } })], commission });
+    [f] = (await loadVlcBill(12, START, END)).farmers;
+    expect(f.travelCommissionAmount).toBe(50);
+    expect(f.finalAmount).toBe(1050);
   });
 
   it("a farmer with none of the new heads and no Seva Shulak: as before", async () => {

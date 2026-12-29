@@ -396,7 +396,9 @@ const FarmerCommissionEntry = () => {
       const records: SummaryRecord[] = res.data?.data ?? [];
       const grouped: Record<string, SummaryRecord[]> = {};
       records.forEach((r) => {
-        const key = r.farmer_id ?? "__vlc__";
+        // The VLC's own commission is on the VLC Commission Entry screen
+        const key = r.farmer_id;
+        if (!key) return;
         if (!grouped[key]) grouped[key] = [];
         grouped[key].push(r);
       });
