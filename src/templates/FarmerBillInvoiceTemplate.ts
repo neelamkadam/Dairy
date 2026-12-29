@@ -2576,17 +2576,17 @@ export const generateTemplate6 = (templateData: Template2Data, language: string 
     }).join('');
     const totalAvg = (w: number) => (liters > 0 ? w / liters : 0);
 
-    return `<table class="grid">
+    return `<table class="bill-grid">
       <thead>
         <tr>
           <th>${labels.dt}</th>
-          <th>${labels.milk}</th>
+          <th class="lbl">${labels.milk}</th>
           <th>${labels.clr}</th>
           <th>${labels.fat}</th>
           <th>${labels.snf}</th>
-          <th>${labels.quantity}</th>
-          <th>${labels.rate}</th>
-          <th>${labels.amount}</th>
+          <th class="num">${labels.quantity}</th>
+          <th class="num">${labels.rate}</th>
+          <th class="num">${labels.amount}</th>
         </tr>
       </thead>
       <tbody>
@@ -2610,14 +2610,14 @@ export const generateTemplate6 = (templateData: Template2Data, language: string 
   const showBonusTillDate = !!templateData.bonus_deduction_info || parseFloat(String(sm.totalBonusTillDate)) > 0 || sm.isTravelValid;
   const summaryRow = (label: string, value: number) => `<tr><td class="lbl">${label}</td><td class="num">${value.toFixed(2)}</td></tr>`;
 
-  const deductionTable = `<table class="grid">
+  const deductionTable = `<table class="bill-grid">
       <thead>
         <tr>
-          <th>${labels.name}</th>
-          <th>${labels.prevRemaining}</th>
-          <th>${labels.payment}</th>
-          <th>${labels.deduction}</th>
-          <th>${labels.balance}</th>
+          <th class="lbl">${labels.name}</th>
+          <th class="num">${labels.prevRemaining}</th>
+          <th class="num">${labels.payment}</th>
+          <th class="num">${labels.deduction}</th>
+          <th class="num">${labels.balance}</th>
         </tr>
       </thead>
       <tbody>
@@ -2638,11 +2638,11 @@ export const generateTemplate6 = (templateData: Template2Data, language: string 
       </tbody>
     </table>`;
 
-  const summaryTable = `<table class="grid">
+  const summaryTable = `<table class="bill-grid">
       <thead>
         <tr>
-          <th>${labels.details}</th>
-          <th>${labels.amount}</th>
+          <th class="lbl">${labels.details}</th>
+          <th class="num">${labels.amount}</th>
         </tr>
       </thead>
       <tbody>
@@ -2691,6 +2691,9 @@ export const generateTemplate6 = (templateData: Template2Data, language: string 
   <meta charset="UTF-8">
   <style>
     * { box-sizing: border-box; }
+    /* The probe image html2canvas finds text baselines with: Tailwind makes images blocks,
+       which draws all text too low, onto the lines */
+    body > div > img[src^="data:image/gif"] { display: inline !important; }
     body { font-family: Arial, sans-serif; font-size: 12px; line-height: 1.2; margin: 0; padding: 0; color: black; }
     .page { padding: 26px 28px 20px 28px; background-color: white; }
     .company { text-align: center; }
@@ -2703,13 +2706,14 @@ export const generateTemplate6 = (templateData: Template2Data, language: string 
     .collection { display: flex; border: 1px solid black; }
     .collection > div { width: 50%; }
     .collection > div + div { border-left: 1px solid black; }
-    .grid { width: 100%; border-collapse: collapse; }
-    .grid th { padding: 5px 3px; font-size: 11.5px; font-weight: bold; text-align: center; border-bottom: 1px solid black; }
-    .grid td { padding: 3px 3px; font-size: 11.5px; text-align: center; }
-    .grid td.milk, .grid td.lbl { text-align: left; }
-    .grid td.num { text-align: right; }
-    .grid .total-row td { font-weight: bold; border-top: 1px solid black; }
-    .grid .net-row td { font-size: 14px; padding: 6px 4px; border-top: 1.5px solid black; }
+    /* Not named "grid": Tailwind's .grid would turn the tables into CSS grids and squeeze the columns */
+    .bill-grid { width: 100%; border-collapse: collapse; }
+    .bill-grid th { padding: 6px 5px; font-size: 11.5px; font-weight: bold; text-align: center; border-bottom: 1px solid black; }
+    .bill-grid td { padding: 4px 5px; font-size: 11.5px; text-align: center; }
+    .bill-grid td.milk, .bill-grid td.lbl, .bill-grid th.lbl { text-align: left; white-space: nowrap; }
+    .bill-grid td.num, .bill-grid th.num { text-align: right; }
+    .bill-grid .total-row td { font-weight: bold; border-top: 1px solid black; }
+    .bill-grid .net-row td { font-size: 14px; padding: 7px 5px; border-top: 1.5px solid black; }
     .bottom { display: flex; gap: 10px; align-items: flex-start; margin-top: 16px; }
     .bottom > div { width: 50%; }
     .box { border: 1px solid black; }
@@ -2842,7 +2846,7 @@ export const generateTemplate8 = (templateData: Template2Data, language: string 
   // Deductions as Format 1 works them out; Other 1 under its generic name
   const sm = computeFormat1Summary(templateData, { ...labels, other1: labels.other1Generic }, toDate, language);
   const showBonusTillDate = !!templateData.bonus_deduction_info || parseFloat(String(sm.totalBonusTillDate)) > 0;
-  const deductionTable = `<table class="grid">
+  const deductionTable = `<table class="bill-grid">
       <thead>
         <tr>
           <th class="lbl">${labels.deductionType}</th>
@@ -2882,7 +2886,7 @@ export const generateTemplate8 = (templateData: Template2Data, language: string 
     })
     .sort((a, b) => a.date.getTime() - b.date.getTime());
   const feedTotal = feedEntries.reduce((sum, f) => sum + f.amount, 0);
-  const feedTable = `<table class="grid">
+  const feedTable = `<table class="bill-grid">
       <thead>
         <tr>
           <th class="lbl">${labels.date}</th>
@@ -2952,13 +2956,13 @@ export const generateTemplate8 = (templateData: Template2Data, language: string 
     .ded { flex: 0 0 40%; }
     .feed { flex: 0 0 35%; }
     .summary { flex: 1; min-width: 0; }
-    .grid { width: 100%; border-collapse: collapse; }
-    .grid th { font-weight: bold; padding: 4px 3px; font-size: 11.5px; text-align: right; border-bottom: 1px solid black; }
-    .grid td { padding: 3px 3px; font-size: 11.5px; text-align: right; white-space: nowrap; }
-    .grid td.item { white-space: normal; }
-    .grid .lbl { text-align: left; }
-    .grid td.empty { text-align: center; }
-    .grid .total-row td { font-weight: bold; border-top: 1px solid black; }
+    .bill-grid { width: 100%; border-collapse: collapse; }
+    .bill-grid th { font-weight: bold; padding: 4px 3px; font-size: 11.5px; text-align: right; border-bottom: 1px solid black; }
+    .bill-grid td { padding: 3px 3px; font-size: 11.5px; text-align: right; white-space: nowrap; }
+    .bill-grid td.item { white-space: normal; }
+    .bill-grid .lbl { text-align: left; }
+    .bill-grid td.empty { text-align: center; }
+    .bill-grid .total-row td { font-weight: bold; border-top: 1px solid black; }
     .summary .line { display: flex; justify-content: space-between; gap: 6px; padding: 3px 2px; font-size: 12.5px; }
     .summary .net { font-weight: bold; font-size: 14px; border-top: 1px solid black; margin-top: 4px; padding-top: 5px; }
   </style>
